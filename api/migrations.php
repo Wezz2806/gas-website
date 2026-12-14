@@ -572,7 +572,42 @@ try {
         } catch (PDOException $ex) {
             // Column already exists or table doesn't exist
         }
+        try {
+            $pdo->exec("ALTER TABLE $tbl ADD INDEX idx_room_id (room_id)");
+        } catch (PDOException $ex) {
+            // Index already exists or table doesn't exist
+        }
     }
+
+    // Composite index untuk filter per kelas yang paling sering dipanggil
+    foreach ([
+        "ALTER TABLE student_submissions ADD INDEX idx_room_meeting_status (room_id, meeting_id, status)",
+        "ALTER TABLE eco_creation_videos ADD INDEX idx_room_submitted (room_id, submitted_at)"
+    ] as $indexSql) {
+        try {
+            $pdo->exec($indexSql);
+        } catch (PDOException $ex) {
+            // Index already exists
+        }
+    }
+
+    // Tabel audit trail aksi sensitif admin
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS admin_audit_logs (
+            id BIGINT AUTO_INCREMENT PRIMARY KEY,
+            admin_id INT NOT NULL,
+            action VARCHAR(100) NOT NULL,
+            target_type VARCHAR(50) DEFAULT NULL,
+            target_id VARCHAR(64) DEFAULT NULL,
+            room_id INT DEFAULT NULL,
+            details_json TEXT DEFAULT NULL,
+            ip_address VARCHAR(45) DEFAULT NULL,
+            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            INDEX idx_audit_admin (admin_id),
+            INDEX idx_audit_room (room_id),
+            INDEX idx_audit_created (created_at)
+        ) ENGINE=InnoDB CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    ");
 
     try {
         $pdo->exec("ALTER TABLE eco_creation_videos MODIFY COLUMN duration VARCHAR(20) DEFAULT '00:00'");

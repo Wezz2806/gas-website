@@ -1,7 +1,10 @@
 // src/services/roomService.ts
 import { Room, RoomMember, Book, Meeting } from '../types';
+import { getCached, setCached, invalidateCache } from './cache';
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api';
+const ECOPEDIA_CACHE_TTL_MS = 60_000;
+const MEETINGS_CACHE_TTL_MS = 30_000;
 
 export const roomService = {
   // ── Student / User Methods ──────────────────────────────────────
@@ -158,6 +161,8 @@ export const roomService = {
     if (!response.ok || !data.success) {
       throw new Error(data.message || 'Gagal menghapus kelas');
     }
+    invalidateCache(`room:${id}:`);
+    invalidateCache(`contacts:${id}`);
   },
 
   async getRoomMembers(roomId: number): Promise<RoomMember[]> {
@@ -191,6 +196,10 @@ export const roomService = {
 
   // ── Room-Specific Content ───────────────────────────────────────
   async getRoomEcopedia(roomId: number): Promise<Book[]> {
+    const cacheKey = `room:${roomId}:ecopedia`;
+    const cached = getCached<Book[]>(cacheKey);
+    if (cached) return cached;
+
     const response = await fetch(`${API_BASE}/room-content.php?room_id=${roomId}&type=ecopedia`, {
       method: 'GET',
       credentials: 'include',
@@ -200,7 +209,7 @@ export const roomService = {
     if (!response.ok || !data.success) {
       throw new Error(data.message || 'Gagal memuat buku kelas');
     }
-    return (data.books || []).map((b: any) => ({
+    const mapped: Book[] = (data.books || []).map((b: any) => ({
       id: String(b.id),
       title: b.title || '',
       coverUrl: b.cover_url || '',
@@ -212,6 +221,8 @@ export const roomService = {
       pdfUrl: b.pdf_url || '#',
       flipUrl: b.flip_url || ''
     }));
+    setCached(cacheKey, mapped, ECOPEDIA_CACHE_TTL_MS);
+    return mapped;
   },
 
   async saveRoomEcopedia(roomId: number, book: any): Promise<void> {
@@ -232,6 +243,7 @@ export const roomService = {
     if (!response.ok || !data.success) {
       throw new Error(data.message || 'Gagal menyimpan buku');
     }
+    invalidateCache(`room:${roomId}:ecopedia`);
   },
 
   async deleteRoomEcopedia(roomId: number, bookId: number): Promise<void> {
@@ -252,9 +264,14 @@ export const roomService = {
     if (!response.ok || !data.success) {
       throw new Error(data.message || 'Gagal menghapus buku');
     }
+    invalidateCache(`room:${roomId}:ecopedia`);
   },
 
   async getRoomMeetings(roomId: number): Promise<Meeting[]> {
+    const cacheKey = `room:${roomId}:meetings`;
+    const cached = getCached<Meeting[]>(cacheKey);
+    if (cached) return cached;
+
     const response = await fetch(`${API_BASE}/room-content.php?room_id=${roomId}&type=meetings`, {
       method: 'GET',
       credentials: 'include',
@@ -264,7 +281,7 @@ export const roomService = {
     if (!response.ok || !data.success) {
       throw new Error(data.message || 'Gagal memuat pertemuan kelas');
     }
-    return (data.meetings || []).map((m: any) => ({
+    const mapped: Meeting[] = (data.meetings || []).map((m: any) => ({
       id: m.meeting_code || String(m.id),
       raw_id: Number(m.raw_id !== undefined ? m.raw_id : m.id) || 0,
       meeting_code: m.meeting_code || String(m.id),
@@ -276,6 +293,8 @@ export const roomService = {
       embed_url: m.embed_url || '',
       download_url: m.download_url || ''
     }));
+    setCached(cacheKey, mapped, MEETINGS_CACHE_TTL_MS);
+    return mapped;
   },
 
   async saveRoomMeeting(roomId: number, meeting: any): Promise<void> {
@@ -296,6 +315,7 @@ export const roomService = {
     if (!response.ok || !data.success) {
       throw new Error(data.message || 'Gagal menyimpan pertemuan');
     }
+    invalidateCache(`room:${roomId}:meetings`);
   },
 
   async deleteRoomMeeting(roomId: number, meetingId: number, meetingCode?: string, number?: number): Promise<void> {
@@ -318,6 +338,7 @@ export const roomService = {
     if (!response.ok || !data.success) {
       throw new Error(data.message || 'Gagal menghapus pertemuan');
     }
+    invalidateCache(`room:${roomId}:meetings`);
   },
 
   async resetRoomEcopediaDefault(roomId: number): Promise<string> {
@@ -337,6 +358,7 @@ export const roomService = {
     if (!response.ok || !data.success) {
       throw new Error(data.message || 'Gagal mengembalikan EcoPedia ke default kelas');
     }
+    invalidateCache(`room:${roomId}:ecopedia`);
     return data.message || 'Materi EcoPedia berhasil dikembalikan ke default kelas';
   },
 
@@ -357,6 +379,7 @@ export const roomService = {
     if (!response.ok || !data.success) {
       throw new Error(data.message || 'Gagal menerapkan EcoPedia ke semua kelas');
     }
+    invalidateCache('room:');
     return data.message || 'Materi EcoPedia berhasil diterapkan pada semua kelas';
   },
 
@@ -377,6 +400,7 @@ export const roomService = {
     if (!response.ok || !data.success) {
       throw new Error(data.message || 'Gagal mengembalikan modul LKM ke default kelas');
     }
+    invalidateCache(`room:${roomId}:meetings`);
     return data.message || 'Modul LKM berhasil dikembalikan ke default kelas';
   },
 
@@ -397,6 +421,7 @@ export const roomService = {
     if (!response.ok || !data.success) {
       throw new Error(data.message || 'Gagal menerapkan modul LKM ke semua kelas');
     }
+    invalidateCache('room:');
     return data.message || 'Modul LKM berhasil diterapkan pada semua kelas';
   },
 

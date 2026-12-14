@@ -9,20 +9,33 @@ if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
 }
 
 requireAdmin();
+releaseSession();
 
 $roomId = isset($_GET['room_id']) ? (int)$_GET['room_id'] : 0;
 if ($roomId <= 0) {
     sendJson(['success' => false, 'message' => 'room_id wajib diberikan.'], 400);
 }
 
-/** Query scalar dengan parameter room_id; 0 bila tabel/kolom belum tersedia. */
 function roomScalar(PDO $pdo, string $sql, int $roomId): int {
     try {
         $stmt = $pdo->prepare($sql);
         $stmt->execute(['room_id' => $roomId]);
         return (int)$stmt->fetchColumn();
     } catch (PDOException $ex) {
+        appLog('WARN', 'room-stats', 'Scalar query skipped: ' . $ex->getMessage(), ['room_id' => $roomId]);
         return 0;
+    }
+}
+
+function roomAggRow(PDO $pdo, string $sql, int $roomId, array $defaults): array {
+    try {
+        $stmt = $pdo->prepare($sql);
+        $stmt->execute(['room_id' => $roomId]);
+        $row = $stmt->fetch();
+        return is_array($row) ? array_merge($defaults, $row) : $defaults;
+    } catch (PDOException $ex) {
+        appLog('WARN', 'room-stats', 'Aggregate query skipped: ' . $ex->getMessage(), ['room_id' => $roomId]);
+        return $defaults;
     }
 }
 
@@ -36,17 +49,33 @@ try {
 
     $membersCount = roomScalar($pdo, "SELECT COUNT(*) FROM room_members WHERE room_id = :room_id", $roomId);
 
+    $lkmAgg = roomAggRow($pdo, "
+        SELECT COUNT(*) AS lkm_total, COALESCE(SUM(status = 'pending'), 0) AS lkm_pending
+        FROM student_submissions WHERE room_id = :room_id
+    ", $roomId, ['lkm_total' => 0, 'lkm_pending' => 0]);
+
+    $vidAgg = roomAggRow($pdo, "
+        SELECT COUNT(*) AS videos_total, COALESCE(SUM(status = 'pending'), 0) AS videos_pending
+        FROM eco_creation_videos WHERE room_id = :room_id
+    ", $roomId, ['videos_total' => 0, 'videos_pending' => 0]);
+
+    $sessAgg = roomAggRow($pdo, "
+        SELECT COUNT(*) AS sessions_total,
+               COALESCE(SUM(status = 'open' AND (closes_at IS NULL OR closes_at > NOW())), 0) AS sessions_open
+        FROM room_attendance_sessions WHERE room_id = :room_id
+    ", $roomId, ['sessions_total' => 0, 'sessions_open' => 0]);
+
     $stats = [
         'members_count'      => $membersCount,
         'meetings_count'     => roomScalar($pdo, "SELECT COUNT(*) FROM room_meetings WHERE room_id = :room_id", $roomId),
         'books_count'        => roomScalar($pdo, "SELECT COUNT(*) FROM room_ecopedia WHERE room_id = :room_id", $roomId),
         'contacts_count'     => roomScalar($pdo, "SELECT COUNT(*) FROM room_contacts WHERE room_id = :room_id", $roomId),
-        'lkm_total'          => roomScalar($pdo, "SELECT COUNT(*) FROM student_submissions WHERE room_id = :room_id", $roomId),
-        'lkm_pending'        => roomScalar($pdo, "SELECT COUNT(*) FROM student_submissions WHERE room_id = :room_id AND status = 'pending'", $roomId),
-        'videos_total'       => roomScalar($pdo, "SELECT COUNT(*) FROM eco_creation_videos WHERE room_id = :room_id", $roomId),
-        'videos_pending'     => roomScalar($pdo, "SELECT COUNT(*) FROM eco_creation_videos WHERE room_id = :room_id AND status = 'pending'", $roomId),
-        'sessions_total'     => roomScalar($pdo, "SELECT COUNT(*) FROM room_attendance_sessions WHERE room_id = :room_id", $roomId),
-        'sessions_open'      => roomScalar($pdo, "SELECT COUNT(*) FROM room_attendance_sessions WHERE room_id = :room_id AND status = 'open' AND (closes_at IS NULL OR closes_at > NOW())", $roomId),
+        'lkm_total'          => (int)$lkmAgg['lkm_total'],
+        'lkm_pending'        => (int)$lkmAgg['lkm_pending'],
+        'videos_total'       => (int)$vidAgg['videos_total'],
+        'videos_pending'     => (int)$vidAgg['videos_pending'],
+        'sessions_total'     => (int)$sessAgg['sessions_total'],
+        'sessions_open'      => (int)$sessAgg['sessions_open'],
     ];
 
     // Rata-rata kehadiran: total "hadir" dibanding total slot (sesi × anggota)
@@ -58,23 +87,38 @@ try {
     $slots = $stats['sessions_total'] * $membersCount;
     $stats['attendance_rate'] = $slots > 0 ? (int)round(($hadirTotal / $slots) * 100) : 0;
 
-    // Progres LKM per pertemuan
+    // Progres LKM per pertemuan (1 query agregasi GROUP BY menggantikan N+1 loop)
+    $lkmByCode = [];
+    try {
+        $q = $pdo->prepare("
+            SELECT meeting_id, COUNT(*) AS submitted, COALESCE(SUM(status = 'graded'), 0) AS graded
+            FROM student_submissions
+            WHERE room_id = :room_id
+            GROUP BY meeting_id
+        ");
+        $q->execute(['room_id' => $roomId]);
+        foreach ($q->fetchAll() as $row) {
+            $lkmByCode[$row['meeting_id']] = [
+                'submitted' => (int)$row['submitted'],
+                'graded'    => (int)$row['graded'],
+            ];
+        }
+    } catch (PDOException $ex) {
+        appLog('WARN', 'room-stats', 'LKM group query error: ' . $ex->getMessage(), ['room_id' => $roomId]);
+    }
+
     $lkmPerMeeting = [];
     $stmt = $pdo->prepare("SELECT meeting_code, number, title FROM room_meetings WHERE room_id = :room_id ORDER BY number ASC");
     $stmt->execute(['room_id' => $roomId]);
     foreach ($stmt->fetchAll() as $m) {
-        $q = $pdo->prepare("
-            SELECT COUNT(*) AS submitted, COALESCE(SUM(status = 'graded'), 0) AS graded
-            FROM student_submissions WHERE room_id = :room_id AND meeting_id = :code
-        ");
-        $q->execute(['room_id' => $roomId, 'code' => $m['meeting_code']]);
-        $row = $q->fetch();
+        $code = $m['meeting_code'];
+        $agg = $lkmByCode[$code] ?? ['submitted' => 0, 'graded' => 0];
         $lkmPerMeeting[] = [
-            'meeting_code' => $m['meeting_code'],
+            'meeting_code' => $code,
             'number'       => (int)$m['number'],
             'title'        => $m['title'],
-            'submitted'    => (int)$row['submitted'],
-            'graded'       => (int)$row['graded'],
+            'submitted'    => $agg['submitted'],
+            'graded'       => $agg['graded'],
         ];
     }
 
@@ -89,7 +133,9 @@ try {
         ");
         $stmt->execute(['room_id' => $roomId]);
         $recent = $stmt->fetchAll();
-    } catch (PDOException $ex) {}
+    } catch (PDOException $ex) {
+        appLog('WARN', 'room-stats', 'Recent submissions query error: ' . $ex->getMessage(), ['room_id' => $roomId]);
+    }
 
     sendJson([
         'success' => true,
@@ -99,6 +145,6 @@ try {
         'recent_submissions' => $recent
     ]);
 } catch (PDOException $e) {
-    error_log('room-stats error: ' . $e->getMessage());
+    appLog('ERROR', 'room-stats', 'room-stats error: ' . $e->getMessage(), ['room_id' => $roomId]);
     sendJson(['success' => false, 'message' => 'Gagal memuat ringkasan kelas.'], 500);
 }

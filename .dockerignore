@@ -5,3 +5,6 @@ dist/
 *.md
 .env*
 vendor/
+brain/
+soal_source/
+api/cache/

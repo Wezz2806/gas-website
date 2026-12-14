@@ -5,7 +5,6 @@
 
 require_once '../config.php';
 
-// Pastikan hanya menerima request GET
 if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
     sendJson([
         'success' => false,
@@ -13,41 +12,64 @@ if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
     ], 405);
 }
 
-// Proteksi Sesi & Akses Admin
 requireAdmin();
+releaseSession();
 
-/**
- * Menjalankan query scalar dengan aman (mengembalikan 0 bila tabel/kolom belum ada).
- */
 function safeScalar(PDO $pdo, string $sql): int {
     try {
         return (int)$pdo->query($sql)->fetchColumn();
     } catch (PDOException $ex) {
+        appLog('WARN', 'dashboard-stats', 'Scalar query skipped: ' . $ex->getMessage());
         return 0;
+    }
+}
+
+function safeAggRow(PDO $pdo, string $sql, array $defaults): array {
+    try {
+        $row = $pdo->query($sql)->fetch();
+        return is_array($row) ? array_merge($defaults, $row) : $defaults;
+    } catch (PDOException $ex) {
+        appLog('WARN', 'dashboard-stats', 'Aggregate query skipped: ' . $ex->getMessage());
+        return $defaults;
     }
 }
 
 try {
     // 1. Statistik pengguna
-    $userStats = $pdo->query("
+    $userStats = safeAggRow($pdo, "
         SELECT
-            SUM(CASE WHEN role = 'student' THEN 1 ELSE 0 END) as total_students,
-            SUM(CASE WHEN role = 'admin' THEN 1 ELSE 0 END) as total_admins,
-            COUNT(*) as total_users
+            COALESCE(SUM(CASE WHEN role = 'student' THEN 1 ELSE 0 END), 0) AS total_students,
+            COALESCE(SUM(CASE WHEN role = 'admin' THEN 1 ELSE 0 END), 0) AS total_admins,
+            COUNT(*) AS total_users
         FROM users
-    ")->fetch();
+    ", ['total_students' => 0, 'total_admins' => 0, 'total_users' => 0]);
 
-    // 2. Statistik modul (lintas kelas)
+    // 2. Statistik modul lintas kelas (digabung per tabel untuk mengurangi DB round-trip)
+    $roomStats = safeAggRow($pdo, "
+        SELECT COUNT(*) AS total_rooms, COALESCE(SUM(is_active = 1), 0) AS active_rooms
+        FROM rooms
+    ", ['total_rooms' => 0, 'active_rooms' => 0]);
+
+    $subStats = safeAggRow($pdo, "
+        SELECT COUNT(*) AS total_submissions, COALESCE(SUM(status = 'pending'), 0) AS pending_submissions
+        FROM student_submissions
+    ", ['total_submissions' => 0, 'pending_submissions' => 0]);
+
+    $vidStats = safeAggRow($pdo, "
+        SELECT COUNT(*) AS total_videos, COALESCE(SUM(status = 'pending'), 0) AS pending_videos
+        FROM eco_creation_videos
+    ", ['total_videos' => 0, 'pending_videos' => 0]);
+
     $stats = [
-        'total_users'         => (int)($userStats['total_users'] ?? 0),
-        'total_students'      => (int)($userStats['total_students'] ?? 0),
-        'total_admins'        => (int)($userStats['total_admins'] ?? 0),
-        'total_rooms'         => safeScalar($pdo, "SELECT COUNT(*) FROM rooms"),
-        'active_rooms'        => safeScalar($pdo, "SELECT COUNT(*) FROM rooms WHERE is_active = 1"),
-        'total_submissions'   => safeScalar($pdo, "SELECT COUNT(*) FROM student_submissions"),
-        'pending_submissions' => safeScalar($pdo, "SELECT COUNT(*) FROM student_submissions WHERE status = 'pending'"),
-        'total_videos'        => safeScalar($pdo, "SELECT COUNT(*) FROM eco_creation_videos"),
-        'pending_videos'      => safeScalar($pdo, "SELECT COUNT(*) FROM eco_creation_videos WHERE status = 'pending'"),
+        'total_users'         => (int)$userStats['total_users'],
+        'total_students'      => (int)$userStats['total_students'],
+        'total_admins'        => (int)$userStats['total_admins'],
+        'total_rooms'         => (int)$roomStats['total_rooms'],
+        'active_rooms'        => (int)$roomStats['active_rooms'],
+        'total_submissions'   => (int)$subStats['total_submissions'],
+        'pending_submissions' => (int)$subStats['pending_submissions'],
+        'total_videos'        => (int)$vidStats['total_videos'],
+        'pending_videos'      => (int)$vidStats['pending_videos'],
         'total_journals'      => safeScalar($pdo, "SELECT COUNT(DISTINCT student_id) FROM sustainability_journals"),
         'total_surveys'       => safeScalar($pdo, "SELECT COUNT(*) FROM student_surveys"),
         'total_tests'         => safeScalar($pdo, "SELECT COUNT(*) FROM student_tests WHERE submitted = 1"),
@@ -67,10 +89,10 @@ try {
             ORDER BY r.is_active DESC, r.created_at DESC
         ")->fetchAll();
     } catch (PDOException $ex) {
-        error_log('dashboard rooms summary error: ' . $ex->getMessage());
+        appLog('WARN', 'dashboard-stats', 'dashboard rooms summary error: ' . $ex->getMessage());
     }
 
-    // 4. Aktivitas terbaru (digabung di PHP agar aman dari konflik collation UNION)
+    // 4. Aktivitas terbaru
     $activity = [];
     try {
         $rows = $pdo->query("
@@ -89,7 +111,9 @@ try {
                 'at' => $row['at_time']
             ];
         }
-    } catch (PDOException $ex) {}
+    } catch (PDOException $ex) {
+        appLog('WARN', 'dashboard-stats', 'Activity LKM query error: ' . $ex->getMessage());
+    }
 
     try {
         $rows = $pdo->query("
@@ -108,7 +132,9 @@ try {
                 'at' => $row['at_time']
             ];
         }
-    } catch (PDOException $ex) {}
+    } catch (PDOException $ex) {
+        appLog('WARN', 'dashboard-stats', 'Activity video query error: ' . $ex->getMessage());
+    }
 
     try {
         $rows = $pdo->query("
@@ -127,7 +153,9 @@ try {
                 'at' => $row['at_time']
             ];
         }
-    } catch (PDOException $ex) {}
+    } catch (PDOException $ex) {
+        appLog('WARN', 'dashboard-stats', 'Activity join query error: ' . $ex->getMessage());
+    }
 
     usort($activity, function ($a, $b) {
         return strcmp((string)$b['at'], (string)$a['at']);
@@ -142,7 +170,7 @@ try {
     ]);
 
 } catch (PDOException $e) {
-    error_log('dashboard-stats error: ' . $e->getMessage());
+    appLog('ERROR', 'dashboard-stats', 'dashboard-stats error: ' . $e->getMessage());
     sendJson([
         'success' => false,
         'message' => 'Terjadi kesalahan basis data saat memuat statistik.'

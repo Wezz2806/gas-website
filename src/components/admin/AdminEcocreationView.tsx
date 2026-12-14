@@ -1,21 +1,22 @@
 import React, { useState, useEffect } from 'react';
-import { 
-  Video, 
-  Trash2, 
-  Loader2, 
-  Eye, 
-  ThumbsUp, 
-  Calendar, 
-  User, 
-  MessageSquare, 
-  Search, 
-  Play, 
-  X, 
-  Film, 
-  Heart, 
-  MessageCircle, 
+import {
+  Video,
+  Trash2,
+  Loader2,
+  Eye,
+  ThumbsUp,
+  Calendar,
+  User,
+  MessageSquare,
+  Search,
+  Play,
+  X,
+  Film,
+  Heart,
+  MessageCircle,
   Tv,
-  DoorOpen
+  DoorOpen,
+  Download
 } from 'lucide-react';
 import { videoService, VideoItem, VideoComment } from '@/services/videoService';
 import { Room } from '../../types';
@@ -39,6 +40,7 @@ export default function AdminEcocreationView({ roomId }: AdminEcocreationViewPro
 
   // Active Video Player Modal
   const [activeVideo, setActiveVideo] = useState<VideoItem | null>(null);
+  const [downloadingId, setDownloadingId] = useState<number | null>(null);
 
   // Comments Moderation Modal
   const [commentingVideo, setCommentingVideo] = useState<VideoItem | null>(null);
@@ -62,7 +64,7 @@ export default function AdminEcocreationView({ roomId }: AdminEcocreationViewPro
 
   useEffect(() => {
     if (roomId === undefined) {
-      roomService.getAdminRooms().then(setRooms).catch(() => {});
+      roomService.getAdminRooms().then(setRooms).catch(() => { });
     }
   }, [roomId]);
 
@@ -82,6 +84,19 @@ export default function AdminEcocreationView({ roomId }: AdminEcocreationViewPro
       alert('Video berhasil dihapus dari galeri.');
     } catch (err: any) {
       alert(err.message || 'Gagal menghapus video.');
+    }
+  };
+
+  // Handle Video Download (Admin/Teacher)
+  const handleDownloadVideo = async (video: VideoItem) => {
+    if (downloadingId !== null) return;
+    setDownloadingId(video.id);
+    try {
+      await videoService.downloadVideo(video);
+    } catch (err: any) {
+      alert(err.message || 'Gagal mengunduh video.');
+    } finally {
+      setDownloadingId(null);
     }
   };
 
@@ -107,17 +122,17 @@ export default function AdminEcocreationView({ roomId }: AdminEcocreationViewPro
     try {
       await videoService.deleteVideoComment(commentId);
       setComments(prev => prev.filter(c => c.id !== commentId));
-      
+
       // Update comment count in local state
       if (commentingVideo) {
-        setVideos(prev => 
-          prev.map(v => v.id === commentingVideo.id 
-            ? { ...v, comments_count: Math.max(0, (v.comments_count || 0) - 1) } 
+        setVideos(prev =>
+          prev.map(v => v.id === commentingVideo.id
+            ? { ...v, comments_count: Math.max(0, (v.comments_count || 0) - 1) }
             : v
           )
         );
-        setCommentingVideo(prev => prev 
-          ? { ...prev, comments_count: Math.max(0, (prev.comments_count || 0) - 1) } 
+        setCommentingVideo(prev => prev
+          ? { ...prev, comments_count: Math.max(0, (prev.comments_count || 0) - 1) }
           : null
         );
       }
@@ -128,7 +143,7 @@ export default function AdminEcocreationView({ roomId }: AdminEcocreationViewPro
 
   // Filter logic
   const filteredVideos = videos.filter(v => {
-    const matchesSearch = 
+    const matchesSearch =
       v.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
       v.student_name.toLowerCase().includes(searchQuery.toLowerCase());
 
@@ -211,7 +226,7 @@ export default function AdminEcocreationView({ roomId }: AdminEcocreationViewPro
           {/* Search */}
           <div className="relative w-full md:w-96">
             <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-            <input 
+            <input
               type="text"
               placeholder="Cari judul atau murid..."
               value={searchQuery}
@@ -254,7 +269,7 @@ export default function AdminEcocreationView({ roomId }: AdminEcocreationViewPro
                   <th className="py-3.5 px-4">Pengunggah (Murid)</th>
                   <th className="py-3.5 px-4 text-center">Tayangan / Suka</th>
                   <th className="py-3.5 px-4 text-center">Komentar</th>
-                  <th className="py-3.5 px-4 text-right w-64">Aksi</th>
+                  <th className="py-3.5 px-4 text-right w-80">Aksi</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-slate-700">
@@ -262,7 +277,7 @@ export default function AdminEcocreationView({ roomId }: AdminEcocreationViewPro
                   <tr key={video.id} className="hover:bg-slate-50/50 transition-colors">
                     {/* Thumbnail video play button */}
                     <td className="py-4 px-4 text-center">
-                      <button 
+                      <button
                         onClick={() => setActiveVideo(video)}
                         className="w-12 h-8 rounded-lg bg-slate-900 flex items-center justify-center text-white hover:scale-105 transition-transform cursor-pointer relative overflow-hidden group shadow-sm border border-slate-200"
                       >
@@ -329,6 +344,19 @@ export default function AdminEcocreationView({ roomId }: AdminEcocreationViewPro
                           <span>Putar</span>
                         </button>
                         <button
+                          onClick={() => handleDownloadVideo(video)}
+                          disabled={downloadingId === video.id}
+                          title="Unduh berkas video murid"
+                          className="px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 rounded-xl font-bold flex items-center gap-1 transition-colors cursor-pointer border border-emerald-200 disabled:opacity-60"
+                        >
+                          {downloadingId === video.id ? (
+                            <Loader2 className="w-3.5 h-3.5 text-emerald-600 animate-spin" />
+                          ) : (
+                            <Download className="w-3.5 h-3.5 text-emerald-600" />
+                          )}
+                          <span>{downloadingId === video.id ? 'Mengunduh...' : 'Unduh'}</span>
+                        </button>
+                        <button
                           onClick={() => handleDeleteVideo(video)}
                           className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-xl font-bold flex items-center gap-1 transition-colors cursor-pointer border border-rose-100"
                         >
@@ -361,7 +389,7 @@ export default function AdminEcocreationView({ roomId }: AdminEcocreationViewPro
                   {activeVideo.title} — Karya {activeVideo.student_name}
                 </h4>
               </div>
-              <button 
+              <button
                 onClick={() => setActiveVideo(null)}
                 className="text-slate-400 hover:text-white p-1 rounded-full hover:bg-white/10 cursor-pointer"
               >
@@ -371,16 +399,28 @@ export default function AdminEcocreationView({ roomId }: AdminEcocreationViewPro
 
             {/* Video Player */}
             <div className="bg-black aspect-video flex items-center justify-center">
-              <video 
+              <video
                 src={`${API_BASE}/stream-video.php?filename=${activeVideo.filename}`}
                 controls
                 autoPlay
                 className="w-full h-full max-h-[70vh] object-contain"
               />
             </div>
-            
+
             {/* Footer */}
-            <div className="bg-slate-55 px-6 py-4 flex justify-end items-center border-t border-slate-100 shrink-0">
+            <div className="bg-slate-55 px-6 py-4 flex justify-end items-center gap-3 border-t border-slate-100 shrink-0">
+              <button
+                onClick={() => handleDownloadVideo(activeVideo)}
+                disabled={downloadingId === activeVideo.id}
+                className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl cursor-pointer flex items-center gap-1.5 transition-colors disabled:opacity-60"
+              >
+                {downloadingId === activeVideo.id ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Download className="w-3.5 h-3.5" />
+                )}
+                <span>{downloadingId === activeVideo.id ? 'Mengunduh Video...' : 'Unduh Video'}</span>
+              </button>
               <button
                 onClick={() => setActiveVideo(null)}
                 className="px-5 py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl cursor-pointer"
@@ -409,7 +449,7 @@ export default function AdminEcocreationView({ roomId }: AdminEcocreationViewPro
                   </p>
                 </div>
               </div>
-              <button 
+              <button
                 onClick={() => setCommentingVideo(null)}
                 className="text-slate-400 hover:text-white p-1 rounded-full hover:bg-white/10 cursor-pointer"
               >
@@ -426,17 +466,17 @@ export default function AdminEcocreationView({ roomId }: AdminEcocreationViewPro
                 </div>
               ) : comments.length > 0 ? (
                 comments.map((comment) => (
-                  <div 
-                    key={comment.id} 
+                  <div
+                    key={comment.id}
                     className="p-4 bg-slate-50 border border-slate-100 rounded-2xl flex items-start gap-4 hover:border-slate-200 transition-colors"
                   >
                     {/* User Avatar */}
                     <div className="w-9 h-9 rounded-full overflow-hidden bg-slate-200 flex-shrink-0 flex items-center justify-center font-bold text-xs uppercase text-slate-600 border border-slate-200">
                       {comment.avatar_url ? (
-                        <img 
+                        <img
                           src={`${API_BASE.replace(/\/api$/, '')}${comment.avatar_url}`}
-                          alt={comment.author} 
-                          className="w-full h-full object-cover" 
+                          alt={comment.author}
+                          className="w-full h-full object-cover"
                         />
                       ) : (
                         comment.author.substring(0, 2)
@@ -458,7 +498,7 @@ export default function AdminEcocreationView({ roomId }: AdminEcocreationViewPro
                             })}
                           </span>
                         </div>
-                        
+
                         {/* Delete comment button */}
                         <button
                           onClick={() => handleDeleteComment(comment.id)}

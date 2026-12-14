@@ -207,8 +207,9 @@ try {
     }
 
 } catch (PDOException $e) {
+    appLog('ERROR', 'update-profile', 'Gagal memperbarui profil: ' . $e->getMessage());
     sendJson([
         'success' => false,
-        'message' => 'Terjadi kesalahan sistem saat memperbarui profil: ' . $e->getMessage()
+        'message' => 'Terjadi kesalahan sistem saat memperbarui profil.'
     ], 500);
 }

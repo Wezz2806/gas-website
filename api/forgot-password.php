@@ -90,8 +90,9 @@ try {
     }
 
 } catch (PDOException $e) {
+    appLog('ERROR', 'forgot-password', 'Gagal memproses lupa password: ' . $e->getMessage());
     sendJson([
         'success' => false,
-        'message' => 'Terjadi kesalahan sistem saat memproses lupa password: ' . $e->getMessage()
+        'message' => 'Terjadi kesalahan sistem saat memproses lupa password.'
     ], 500);
 }

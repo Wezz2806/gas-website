@@ -20,11 +20,12 @@ if ($video_id <= 0) {
 
 try {
     $user_role = $_SESSION['user']['role'] ?? '';
+    releaseSession();
     if ($user_role === 'admin') {
-        $stmt = $pdo->prepare("SELECT id, filename FROM eco_creation_videos WHERE id = :id LIMIT 1");
+        $stmt = $pdo->prepare("SELECT id, student_id, room_id, title, filename FROM eco_creation_videos WHERE id = :id LIMIT 1");
         $stmt->execute(['id' => $video_id]);
     } else {
-        $stmt = $pdo->prepare("SELECT id, filename FROM eco_creation_videos WHERE id = :id AND student_id = :student_id LIMIT 1");
+        $stmt = $pdo->prepare("SELECT id, student_id, room_id, title, filename FROM eco_creation_videos WHERE id = :id AND student_id = :student_id LIMIT 1");
         $stmt->execute(['id' => $video_id, 'student_id' => $user_id]);
     }
     $video = $stmt->fetch();
@@ -43,8 +44,15 @@ try {
     $stmt = $pdo->prepare("DELETE FROM eco_creation_videos WHERE id = :id");
     $stmt->execute(['id' => $video_id]);
 
+    if ($user_role === 'admin') {
+        logAdminAudit($pdo, $user_id, 'delete_video', 'video', (string)$video_id, $video['room_id'] ? (int)$video['room_id'] : null, [
+            'title'      => $video['title'],
+            'student_id' => (int)$video['student_id'],
+        ]);
+    }
+
     sendJson(['success' => true, 'message' => 'Video berhasil dihapus dari galeri EcoCreation.']);
 } catch (PDOException $e) {
-    error_log('delete-video.php error: ' . $e->getMessage());
+    appLog('ERROR', 'delete-video', 'Gagal menghapus video: ' . $e->getMessage(), ['video_id' => $video_id]);
     sendJson(['success' => false, 'message' => 'Kesalahan database saat menghapus video.'], 500);
 }

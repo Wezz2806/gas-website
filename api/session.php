@@ -22,9 +22,11 @@ if (isset($_SESSION['user']) && (time() - $cached_at) < $cache_ttl_seconds) {
     if (strtolower(trim($_SESSION['user']['email'] ?? '')) === 'admin@gmail.com') {
         $_SESSION['user']['role'] = 'admin';
     }
+    $cachedUser = $_SESSION['user'];
+    releaseSession();
     // Return cached session data — no DB hit
-    $token = generateAuthToken($_SESSION['user']);
-    sendJson(['success' => true, 'user' => $_SESSION['user'], 'token' => $token]);
+    $token = generateAuthToken($cachedUser);
+    sendJson(['success' => true, 'user' => $cachedUser, 'token' => $token]);
 }
 
 // ── SLOW PATH: Session expired — refresh from database ──────────────────────
@@ -51,7 +53,9 @@ try {
         if ($user['role'] !== 'admin') {
             try {
                 $pdo->prepare("UPDATE users SET role = 'admin' WHERE id = :id")->execute(['id' => $user['id']]);
-            } catch (Exception $e) {}
+            } catch (Exception $e) {
+                appLog('WARN', 'session', 'Gagal menyinkronkan role admin@gmail.com: ' . $e->getMessage());
+            }
         }
     }
 
@@ -67,11 +71,13 @@ try {
     // Update session cache and timestamp
     $_SESSION['user']           = $session_user;
     $_SESSION['user_cached_at'] = time();
+    releaseSession();
 
     $token = generateAuthToken($session_user);
     sendJson(['success' => true, 'user' => $session_user, 'token' => $token]);
 
 } catch (PDOException $e) {
-    error_log('Session DB error: ' . $e->getMessage());
+    releaseSession();
+    appLog('ERROR', 'session', 'Session DB error: ' . $e->getMessage());
     sendJson(['success' => false, 'message' => 'Kesalahan sistem saat memeriksa sesi.'], 500);
 }

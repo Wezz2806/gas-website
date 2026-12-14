@@ -1,5 +1,7 @@
 // src/services/apiClient.ts
 
+import { invalidateCache } from './cache';
+
 export const AUTH_TOKEN_KEY = 'gas_auth_token';
 
 /**
@@ -33,6 +35,7 @@ export function setAuthToken(token: string | null): void {
  */
 export function removeAuthToken(): void {
   setAuthToken(null);
+  invalidateCache();
 }
 
 /**

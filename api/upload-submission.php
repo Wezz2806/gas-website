@@ -10,6 +10,7 @@ $user_id = getAuthUserId();
 if ($user_id === null) {
     sendJson(['success' => false, 'message' => 'Sesi tidak aktif. Silakan login terlebih dahulu.'], 401);
 }
+releaseSession();
 
 $meeting_id = trim($_POST['meeting_id'] ?? '');
 if (empty($meeting_id)) {

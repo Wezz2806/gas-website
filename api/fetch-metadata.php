@@ -2,6 +2,7 @@
 // api/fetch-metadata.php
 
 require_once 'config.php';
+require_once __DIR__ . '/lib/url_safety.php';
 
 // Pastikan hanya menerima request GET atau POST
 $method = $_SERVER['REQUEST_METHOD'];
@@ -13,12 +14,8 @@ if ($method !== 'GET' && $method !== 'POST') {
 }
 
 // PROTEKSI ADMIN
-if (!isset($_SESSION['user']) || $_SESSION['user']['role'] !== 'admin') {
-    sendJson([
-        'success' => false,
-        'message' => 'Akses ditolak. Hanya Administrator yang dapat mengakses fitur ini.'
-    ], 403);
-}
+requireAdmin();
+releaseSession();
 
 // Ambil URL yang ingin di-parse
 $url = '';
@@ -29,54 +26,31 @@ if ($method === 'GET') {
     $url = isset($body['url']) ? trim($body['url']) : '';
 }
 
-if (empty($url) || !filter_var($url, FILTER_VALIDATE_URL)) {
+if (!isSafePublicUrl($url)) {
     sendJson([
         'success' => false,
-        'message' => 'URL portal berita tidak valid atau kosong.'
+        'message' => 'URL portal berita tidak valid atau tidak diizinkan.'
     ], 400);
 }
 
 try {
-    $html = false;
-    $httpCode = 0;
+    $headers = [
+        "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
+        "Accept-Language: id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7",
+        "Cache-Control: no-cache",
+        "Pragma: no-cache"
+    ];
 
-    if (function_exists('curl_init')) {
-        $ch = curl_init();
-        curl_setopt($ch, CURLOPT_URL, $url);
-        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-        curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);
-        curl_setopt($ch, CURLOPT_MAXREDIRS, 5);
-        curl_setopt($ch, CURLOPT_TIMEOUT, 10);
-        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
-        curl_setopt($ch, CURLOPT_USERAGENT, "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36");
-        $headers = [
-            "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
-            "Accept-Language: id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7",
-            "Cache-Control: no-cache",
-            "Pragma: no-cache"
-        ];
-        curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
-        $html = curl_exec($ch);
-        $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        curl_close($ch);
-    } else {
-        // Fallback ke file_get_contents
-        $options = [
-            'http' => [
-                'method' => 'GET',
-                'header' => "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36\r\nAccept-Language: id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7\r\n",
-                'timeout' => 10,
-                'ignore_errors' => true
-            ]
-        ];
-        $context = stream_context_create($options);
-        $html = @file_get_contents($url, false, $context);
-        
-        if (isset($http_response_header) && is_array($http_response_header)) {
-            preg_match('{HTTP\/\S*\s(\d+)}', $http_response_header[0], $match);
-            $httpCode = isset($match[1]) ? (int)$match[1] : 0;
-        }
+    $fetched = fetchSafePublicUrl($url, $headers, 10, 5);
+    if (!empty($fetched['blocked'])) {
+        sendJson([
+            'success' => false,
+            'message' => 'URL atau redirect tujuan tidak diizinkan.'
+        ], 400);
     }
+
+    $html = $fetched['body'];
+    $httpCode = $fetched['http_code'];
 
     if ($html === false || empty($html)) {
         sendJson([
@@ -176,8 +150,9 @@ try {
     ]);
 
 } catch (Exception $e) {
+    appLog('ERROR', 'fetch-metadata', 'Gagal memproses metadata URL: ' . $e->getMessage(), ['url' => $url]);
     sendJson([
         'success' => false,
-        'message' => 'Terjadi kesalahan pemrosesan metadata: ' . $e->getMessage()
+        'message' => 'Terjadi kesalahan saat memproses metadata URL.'
     ], 500);
 }

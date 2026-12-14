@@ -20,11 +20,13 @@ $is_production = (
     (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && $_SERVER['HTTP_X_FORWARDED_PROTO'] === 'https')
 );
 
-// Set CORS headers dynamically based on Origin header to prevent CORS issues
+// Set CORS headers dynamically based on strict origin allowlist
 $origin = $_SERVER['HTTP_ORIGIN'] ?? '';
 $allowed_origins = [
     'http://localhost:5173',
+    'http://127.0.0.1:5173',
     'http://localhost:3000',
+    'http://127.0.0.1:3000',
     'https://gas-website.netlify.app',
     'https://gaslearn.netlify.app',
     'https://gas-website-production-46db.up.railway.app',
@@ -32,16 +34,15 @@ $allowed_origins = [
 
 $frontend_env = getenv('FRONTEND_URL');
 if ($frontend_env) {
-    $custom_origins = array_map('trim', explode(',', $frontend_env));
+    $custom_origins = array_filter(array_map('trim', explode(',', $frontend_env)));
     $allowed_origins = array_merge($allowed_origins, $custom_origins);
 }
 
-if (in_array($origin, $allowed_origins)) {
+if ($origin && in_array($origin, $allowed_origins, true)) {
     $allowed_origin = $origin;
-} else if ($origin && (strpos($origin, 'netlify.app') !== false || strpos($origin, 'vercel.app') !== false || strpos($origin, 'railway.app') !== false)) {
-    $allowed_origin = $origin;
+    header('Vary: Origin');
 } else {
-    $allowed_origin = $frontend_env ?: 'https://gaslearn.netlify.app';
+    $allowed_origin = $frontend_env ? trim(explode(',', $frontend_env)[0]) : 'https://gaslearn.netlify.app';
 }
 header("Access-Control-Allow-Origin: $allowed_origin");
 header("Access-Control-Allow-Credentials: true");
@@ -96,7 +97,7 @@ try {
             PDO::ATTR_ERRMODE            => PDO::ERRMODE_EXCEPTION,
             PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
             PDO::ATTR_EMULATE_PREPARES   => false,
-            PDO::ATTR_PERSISTENT         => true,
+            PDO::ATTR_PERSISTENT         => false,
         ]
     );
 } catch (PDOException $e) {
@@ -108,13 +109,93 @@ try {
     ], 503);
 }
 
+// ── STRUCTURED LOGGING & SESSION HELPERS ────────────────────────────────────
+
+/**
+ * Logs structured JSON events to PHP error_log (stderr on Railway/Apache).
+ */
+function appLog(string $level, string $context, string $message, array $meta = []): void {
+    $entry = [
+        'ts'       => gmdate('c'),
+        'level'    => strtoupper($level),
+        'context'  => $context,
+        'endpoint' => basename($_SERVER['SCRIPT_NAME'] ?? 'cli'),
+        'method'   => $_SERVER['REQUEST_METHOD'] ?? 'CLI',
+        'uid'      => isset($_SESSION['user']['id']) ? (int)$_SESSION['user']['id'] : null,
+        'msg'      => $message,
+    ];
+    if (!empty($meta)) {
+        $entry['meta'] = $meta;
+    }
+    $encoded = json_encode($entry, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    error_log($encoded !== false ? $encoded : "[$level][$context] $message");
+}
+
+/**
+ * Releases PHP session file lock early so concurrent requests from the same user do not serialize.
+ * Note: $_SESSION remains readable in memory for the remainder of the script.
+ */
+function releaseSession(): void {
+    if (session_status() === PHP_SESSION_ACTIVE) {
+        session_write_close();
+    }
+}
+
+/**
+ * Records sensitive admin actions in admin_audit_logs safely (non-blocking).
+ */
+function logAdminAudit(
+    PDO $pdo,
+    int $adminId,
+    string $action,
+    ?string $targetType = null,
+    ?string $targetId = null,
+    ?int $roomId = null,
+    array $details = []
+): void {
+    try {
+        $ip = $_SERVER['HTTP_X_FORWARDED_FOR'] ?? $_SERVER['REMOTE_ADDR'] ?? null;
+        if ($ip && strpos($ip, ',') !== false) {
+            $ip = trim(explode(',', $ip)[0]);
+        }
+        $detailsJson = !empty($details) ? json_encode($details, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) : null;
+        $stmt = $pdo->prepare("
+            INSERT INTO admin_audit_logs (admin_id, action, target_type, target_id, room_id, details_json, ip_address)
+            VALUES (:admin_id, :action, :target_type, :target_id, :room_id, :details_json, :ip_address)
+        ");
+        $stmt->execute([
+            'admin_id'     => $adminId,
+            'action'       => mb_substr($action, 0, 100),
+            'target_type'  => $targetType ? mb_substr($targetType, 0, 50) : null,
+            'target_id'    => $targetId !== null ? mb_substr((string)$targetId, 0, 64) : null,
+            'room_id'      => ($roomId !== null && $roomId > 0) ? $roomId : null,
+            'details_json' => $detailsJson,
+            'ip_address'   => $ip ? mb_substr($ip, 0, 45) : null,
+        ]);
+    } catch (Throwable $ex) {
+        appLog('WARN', 'audit', 'Gagal mencatat audit log admin: ' . $ex->getMessage(), ['action' => $action]);
+    }
+}
+
 // ── TOKEN-BASED AUTH & SESSION HELPERS ───────────────────────────────────────
 
 /**
  * Secret key for signing auth tokens (JWT HS256)
  */
 function getAuthSecret(): string {
-    return getenv('AUTH_SECRET') ?: getenv('JWT_SECRET') ?: 'gas_jwt_secret_key_sustainability_2024_secure';
+    global $is_production;
+    $envSecret = getenv('AUTH_SECRET') ?: getenv('JWT_SECRET');
+    if (!empty($envSecret)) {
+        return $envSecret;
+    }
+    if (!empty($is_production)) {
+        static $warnedMissingSecret = false;
+        if (!$warnedMissingSecret) {
+            $warnedMissingSecret = true;
+            appLog('WARN', 'security', 'AUTH_SECRET env belum diset di produksi; menggunakan fallback sementara.');
+        }
+    }
+    return 'gas_jwt_secret_key_sustainability_2024_secure';
 }
 
 /**
@@ -225,10 +306,16 @@ if (isset($_SESSION['user']['email']) && strtolower(trim($_SESSION['user']['emai
     $_SESSION['user']['role'] = 'admin';
 }
 
+// Lepas kunci file session lebih awal pada request GET (kecuali session.php yang memang memperbarui cache sesi)
+if (($_SERVER['REQUEST_METHOD'] ?? '') === 'GET' && basename($_SERVER['SCRIPT_NAME'] ?? '') !== 'session.php') {
+    releaseSession();
+}
+
 // ── AUTO-MIGRATION RUNNER (ONCE PER CONTAINER/DEPLOYMENT LIFECYCLE) ──────────
 // Menjalankan migrasi dan seeding hanya satu kali saat container/server dimulai.
 // Ini mencegah eksekusi puluhan query DDL (CREATE/ALTER) yang lambat di setiap request HTTP.
-$migrationVersion = 'v10';
+define('GAS_MIGRATION_VERSION', 'v11');
+$migrationVersion = GAS_MIGRATION_VERSION;
 $migrationFlag = sys_get_temp_dir() . '/gas_db_migrated_' . $migrationVersion . '.flag';
 
 if (!file_exists($migrationFlag)) {
@@ -253,11 +340,17 @@ if (!file_exists($migrationFlag)) {
 
 /**
  * Sends a JSON response and halts script execution.
+ *
+ * @param int $cacheMaxAge Optional private cache TTL in seconds (0 = no-store).
  */
-function sendJson(array $data, int $status_code = 200): void {
+function sendJson(array $data, int $status_code = 200, int $cacheMaxAge = 0): void {
     header('Content-Type: application/json; charset=utf-8');
-    // PERFORMANCE: Cache-Control prevents browsers from caching API responses
-    header('Cache-Control: no-store, no-cache, must-revalidate');
+    if ($cacheMaxAge > 0) {
+        header('Cache-Control: private, max-age=' . $cacheMaxAge);
+    } else {
+        // Default: prevent browsers from caching mutable/private API responses
+        header('Cache-Control: no-store, no-cache, must-revalidate');
+    }
     http_response_code($status_code);
     echo json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     exit();

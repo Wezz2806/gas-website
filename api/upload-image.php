@@ -12,12 +12,8 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 }
 
 // PROTEKSI ADMIN
-if (!isset($_SESSION['user']) || $_SESSION['user']['role'] !== 'admin') {
-    sendJson([
-        'success' => false,
-        'message' => 'Akses ditolak. Hanya Administrator yang dapat mengunggah gambar.'
-    ], 403);
-}
+requireAdmin();
+releaseSession();
 
 // Cek apakah ada file yang diunggah
 if (!isset($_FILES['image']) || $_FILES['image']['error'] !== UPLOAD_ERR_OK) {

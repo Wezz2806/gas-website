@@ -18,6 +18,7 @@ if (empty($content)) {
     sendJson(['success' => false, 'message' => 'Komentar tidak boleh kosong.'], 400);
 }
 
+try {
     $roomId = isset($data['room_id']) ? (int)$data['room_id'] : null;
     if ($roomId <= 0) {
         $roomId = null;

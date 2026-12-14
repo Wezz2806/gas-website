@@ -10,12 +10,7 @@ if ($method === 'GET') {
 
     if ($action === 'get_submissions') {
         // HANYA ADMIN YANG BISA MELIHAT SUBMISSIONS MURID
-        if (!isset($_SESSION['user']) || $_SESSION['user']['role'] !== 'admin') {
-            sendJson([
-                'success' => false,
-                'message' => 'Akses ditolak. Anda tidak memiliki wewenang.'
-            ], 403);
-        }
+        requireAdmin();
 
         try {
             $roomId = isset($_GET['room_id']) ? (int)$_GET['room_id'] : 0;
@@ -44,9 +39,10 @@ if ($method === 'GET') {
                 'submissions' => $submissions
             ]);
         } catch (PDOException $e) {
+            appLog('ERROR', 'ecolab', 'get_submissions error: ' . $e->getMessage());
             sendJson([
                 'success' => false,
-                'message' => 'Gagal mengambil data pengumpulan LKM: ' . $e->getMessage()
+                'message' => 'Gagal mengambil data pengumpulan LKM.'
             ], 500);
         }
         exit;
@@ -61,19 +57,16 @@ if ($method === 'GET') {
             'meetings' => $meetings
         ]);
     } catch (PDOException $e) {
+        appLog('ERROR', 'ecolab', 'get meetings error: ' . $e->getMessage());
         sendJson([
             'success' => false,
-            'message' => 'Gagal mengambil data materi LKM: ' . $e->getMessage()
+            'message' => 'Gagal mengambil data materi LKM.'
         ], 500);
     }
 } elseif ($method === 'POST') {
     // PROTEKSI ADMIN
-    if (!isset($_SESSION['user']) || $_SESSION['user']['role'] !== 'admin') {
-        sendJson([
-            'success' => false,
-            'message' => 'Akses ditolak. Hanya Administrator yang dapat mengubah data EcoLab.'
-        ], 403);
-    }
+    requireAdmin();
+    releaseSession();
 
     $body = getRequestBody();
     $action = isset($body['action']) ? trim($body['action']) : '';
@@ -103,9 +96,10 @@ if ($method === 'GET') {
                 'message' => 'Nilai LKM berhasil disimpan.'
             ]);
         } catch (PDOException $e) {
+            appLog('ERROR', 'ecolab', 'grade_submission error: ' . $e->getMessage());
             sendJson([
                 'success' => false,
-                'message' => 'Gagal menyimpan nilai LKM: ' . $e->getMessage()
+                'message' => 'Gagal menyimpan nilai LKM.'
             ], 500);
         }
         exit;
@@ -128,9 +122,10 @@ if ($method === 'GET') {
                 'message' => 'Materi LKM berhasil dihapus.'
             ]);
         } catch (PDOException $e) {
+            appLog('ERROR', 'ecolab', 'delete meeting error: ' . $e->getMessage());
             sendJson([
                 'success' => false,
-                'message' => 'Gagal menghapus materi LKM: ' . $e->getMessage()
+                'message' => 'Gagal menghapus materi LKM.'
             ], 500);
         }
         exit;
@@ -169,9 +164,10 @@ if ($method === 'GET') {
                 ], 404);
             }
         } catch (PDOException $e) {
+            appLog('ERROR', 'ecolab', 'delete_submission error: ' . $e->getMessage());
             sendJson([
                 'success' => false,
-                'message' => 'Gagal menghapus berkas LKM murid: ' . $e->getMessage()
+                'message' => 'Gagal menghapus berkas LKM murid.'
             ], 500);
         }
         exit;
@@ -242,9 +238,10 @@ if ($method === 'GET') {
             ]);
         }
     } catch (PDOException $e) {
+        appLog('ERROR', 'ecolab', 'save meeting error: ' . $e->getMessage());
         sendJson([
             'success' => false,
-            'message' => 'Gagal memproses data materi LKM: ' . $e->getMessage()
+            'message' => 'Gagal memproses data materi LKM.'
         ], 500);
     }
 } else {

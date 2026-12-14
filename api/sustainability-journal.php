@@ -20,12 +20,7 @@ if ($method === 'GET') {
 
     if ($action === 'get_students') {
         // ADMIN ONLY: get list of students who submitted journals
-        if ($currentUser['role'] !== 'admin') {
-            sendJson([
-                'success' => false,
-                'message' => 'Akses ditolak.'
-            ], 403);
-        }
+        requireAdmin();
 
         try {
             $roomId = isset($_GET['room_id']) ? (int)$_GET['room_id'] : 0;
@@ -56,9 +51,10 @@ if ($method === 'GET') {
                 'students' => $students
             ]);
         } catch (PDOException $e) {
+            appLog('ERROR', 'sustainability-journal', 'get_students error: ' . $e->getMessage());
             sendJson([
                 'success' => false,
-                'message' => 'Gagal mengambil data murid: ' . $e->getMessage()
+                'message' => 'Gagal mengambil data murid.'
             ], 500);
         }
         exit;
@@ -113,9 +109,10 @@ if ($method === 'GET') {
             'journal' => $journal
         ]);
     } catch (PDOException $e) {
+        appLog('ERROR', 'sustainability-journal', 'GET journal error: ' . $e->getMessage());
         sendJson([
             'success' => false,
-            'message' => 'Gagal mengambil data jurnal: ' . $e->getMessage()
+            'message' => 'Gagal mengambil data jurnal.'
         ], 500);
     }
 } elseif ($method === 'POST') {
@@ -178,9 +175,10 @@ if ($method === 'GET') {
         ]);
     } catch (PDOException $e) {
         $pdo->rollBack();
+        appLog('ERROR', 'sustainability-journal', 'save journal error: ' . $e->getMessage());
         sendJson([
             'success' => false,
-            'message' => 'Gagal menyimpan jurnal: ' . $e->getMessage()
+            'message' => 'Gagal menyimpan jurnal.'
         ], 500);
     }
 } else {

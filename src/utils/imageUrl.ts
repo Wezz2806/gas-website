@@ -1,4 +1,5 @@
 // src/utils/imageUrl.ts
+import type { SyntheticEvent } from 'react';
 
 /**
  * Peta fallback gambar test bawaan untuk menjamin gambar selalu muncul
@@ -99,7 +100,7 @@ export function getImageUrl(path: string | null | undefined, defaultFallback = '
 /**
  * Event handler onError untuk tag <img> agar otomatis beralih ke gambar cadangan
  */
-export function handleImageError(e: React.SyntheticEvent<HTMLImageElement, Event>, customFallback?: string) {
+export function handleImageError(e: SyntheticEvent<HTMLImageElement, Event>, customFallback?: string) {
   const target = e.currentTarget;
   const currentSrc = target.src || '';
   const fallback = customFallback || getTestImageFallback(currentSrc) || getTestImageFallback(target.getAttribute('src'));

@@ -104,8 +104,10 @@ if ($method === 'GET') {
                     FROM survey_questions
                 ");
             } catch (PDOException $eIgnore) {
-                // Ignore if tables are not yet migrated
+                appLog('WARN', 'admin/rooms', 'Auto-seed EcoChallenge saat buat kelas dilewati: ' . $eIgnore->getMessage());
             }
+
+            logAdminAudit($pdo, $adminId, 'create_room', 'room', (string)$newRoomId, $newRoomId, ['name' => $name, 'room_key' => $roomKey]);
 
             sendJson([
                 'success' => true,
@@ -113,8 +115,8 @@ if ($method === 'GET') {
                 'room_id' => $newRoomId
             ]);
         } catch (PDOException $e) {
-            error_log('create room error: ' . $e->getMessage());
-            sendJson(['success' => false, 'message' => 'Gagal membuat kelas: ' . $e->getMessage()], 500);
+            appLog('ERROR', 'admin/rooms', 'create room error: ' . $e->getMessage());
+            sendJson(['success' => false, 'message' => 'Gagal membuat kelas.'], 500);
         }
     } elseif ($action === 'update') {
         $id = isset($body['id']) ? (int)$body['id'] : 0;
@@ -177,12 +179,14 @@ if ($method === 'GET') {
             $stmt = $pdo->prepare("DELETE FROM rooms WHERE id = :id");
             $stmt->execute(['id' => $id]);
 
+            logAdminAudit($pdo, $adminId, 'delete_room', 'room', (string)$id, $id);
+
             sendJson([
                 'success' => true,
                 'message' => 'Kelas berhasil dihapus.'
             ]);
         } catch (PDOException $e) {
-            error_log('delete room error: ' . $e->getMessage());
+            appLog('ERROR', 'admin/rooms', 'delete room error: ' . $e->getMessage(), ['room_id' => $id]);
             sendJson(['success' => false, 'message' => 'Gagal menghapus kelas.'], 500);
         }
     }

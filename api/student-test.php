@@ -21,12 +21,7 @@ if ($method === 'GET') {
 
     if ($action === 'get_students') {
         // ADMIN ONLY: get list of students who submitted or started tests
-        if ($currentUser['role'] !== 'admin') {
-            sendJson([
-                'success' => false,
-                'message' => 'Akses ditolak.'
-            ], 403);
-        }
+        requireAdmin();
 
         try {
             $roomId = isset($_GET['room_id']) ? (int)$_GET['room_id'] : 0;
@@ -55,9 +50,10 @@ if ($method === 'GET') {
                 'students' => $students
             ]);
         } catch (PDOException $e) {
+            appLog('ERROR', 'student-test', 'get_students error: ' . $e->getMessage());
             sendJson([
                 'success' => false,
-                'message' => 'Gagal mengambil data test murid: ' . $e->getMessage()
+                'message' => 'Gagal mengambil data test murid.'
             ], 500);
         }
         exit;
@@ -81,7 +77,7 @@ if ($method === 'GET') {
                         ];
                     }
                 } catch (PDOException $ex) {
-                    // Ignore if table doesn't exist
+                    appLog('WARN', 'student-test', 'room_test_cases fallback: ' . $ex->getMessage());
                 }
             }
 
@@ -102,9 +98,10 @@ if ($method === 'GET') {
                 'cases' => $cases
             ]);
         } catch (PDOException $e) {
+            appLog('ERROR', 'student-test', 'get_cases error: ' . $e->getMessage());
             sendJson([
                 'success' => false,
-                'message' => 'Gagal mengambil soal kasus: ' . $e->getMessage()
+                'message' => 'Gagal mengambil soal kasus.'
             ], 500);
         }
         exit;
@@ -149,9 +146,10 @@ if ($method === 'GET') {
             ]);
         }
     } catch (PDOException $e) {
+        appLog('ERROR', 'student-test', 'GET test error: ' . $e->getMessage());
         sendJson([
             'success' => false,
-            'message' => 'Gagal mengambil data test: ' . $e->getMessage()
+            'message' => 'Gagal mengambil data test.'
         ], 500);
     }
 } elseif ($method === 'POST') {
@@ -159,12 +157,8 @@ if ($method === 'GET') {
     $action = isset($_GET['action']) ? trim($_GET['action']) : '';
 
     if ($action === 'grade_test') {
-        if ($currentUser['role'] !== 'admin') {
-            sendJson([
-                'success' => false,
-                'message' => 'Hanya admin yang dapat memberi nilai.'
-            ], 403);
-        }
+        requireAdmin();
+        releaseSession();
 
         $body = getRequestBody();
         $studentId = isset($body['student_id']) ? (int)$body['student_id'] : 0;
@@ -192,18 +186,18 @@ if ($method === 'GET') {
                 'message' => 'Nilai evaluasi berhasil disimpan.'
             ]);
         } catch (PDOException $e) {
+            appLog('ERROR', 'student-test', 'grade_test error: ' . $e->getMessage());
             sendJson([
                 'success' => false,
-                'message' => 'Gagal menyimpan nilai evaluasi: ' . $e->getMessage()
+                'message' => 'Gagal menyimpan nilai evaluasi.'
             ], 500);
         }
         exit;
     }
 
     if ($action === 'delete_submission') {
-        if ($currentUser['role'] !== 'admin') {
-            sendJson(['success' => false, 'message' => 'Hanya admin yang dapat menghapus data test murid.'], 403);
-        }
+        requireAdmin();
+        releaseSession();
         $body = getRequestBody();
         $studentId = isset($body['student_id']) ? (int)$body['student_id'] : 0;
         if ($studentId <= 0) {
@@ -214,18 +208,15 @@ if ($method === 'GET') {
             $stmt->execute(['student_id' => $studentId]);
             sendJson(['success' => true, 'message' => 'Data test murid berhasil dihapus.']);
         } catch (PDOException $e) {
-            sendJson(['success' => false, 'message' => 'Gagal menghapus data test: ' . $e->getMessage()], 500);
+            appLog('ERROR', 'student-test', 'delete_submission error: ' . $e->getMessage());
+            sendJson(['success' => false, 'message' => 'Gagal menghapus data test.'], 500);
         }
         exit;
     }
 
     if ($action === 'parse_docx') {
-        if ($currentUser['role'] !== 'admin') {
-            sendJson([
-                'success' => false,
-                'message' => 'Hanya admin yang dapat mengupload dokumen soal.'
-            ], 403);
-        }
+        requireAdmin();
+        releaseSession();
 
         if (!isset($_FILES['docx_file']) || $_FILES['docx_file']['error'] !== UPLOAD_ERR_OK) {
             sendJson([
@@ -248,21 +239,18 @@ if ($method === 'GET') {
                 'parsed' => $parsedData
             ]);
         } catch (Exception $e) {
+            appLog('ERROR', 'student-test', 'parse_docx error: ' . $e->getMessage());
             sendJson([
                 'success' => false,
-                'message' => 'Gagal memproses dokumen: ' . $e->getMessage()
+                'message' => 'Gagal memproses dokumen soal.'
             ], 500);
         }
         exit;
     }
 
     if ($action === 'save_case_data') {
-        if ($currentUser['role'] !== 'admin') {
-            sendJson([
-                'success' => false,
-                'message' => 'Hanya admin yang dapat mengubah soal kasus.'
-            ], 403);
-        }
+        requireAdmin();
+        releaseSession();
 
         $body = getRequestBody();
         $caseId = isset($body['case_id']) ? (int)$body['case_id'] : 0;
@@ -341,21 +329,18 @@ if ($method === 'GET') {
                 'message' => "Kasus $caseId berhasil disimpan."
             ]);
         } catch (PDOException $e) {
+            appLog('ERROR', 'student-test', 'save_case_data error: ' . $e->getMessage());
             sendJson([
                 'success' => false,
-                'message' => 'Gagal menyimpan kasus: ' . $e->getMessage()
+                'message' => 'Gagal menyimpan kasus.'
             ], 500);
         }
         exit;
     }
 
     if ($action === 'delete_case') {
-        if ($currentUser['role'] !== 'admin') {
-            sendJson([
-                'success' => false,
-                'message' => 'Hanya admin yang dapat menghapus kasus.'
-            ], 403);
-        }
+        requireAdmin();
+        releaseSession();
 
         $body = getRequestBody();
         $caseId = isset($body['case_id']) ? (int)$body['case_id'] : 0;
@@ -423,9 +408,10 @@ if ($method === 'GET') {
             if ($pdo->inTransaction()) {
                 $pdo->rollBack();
             }
+            appLog('ERROR', 'student-test', 'delete_case error: ' . $e->getMessage());
             sendJson([
                 'success' => false,
-                'message' => 'Gagal menghapus dan mengatur ulang urutan kasus: ' . $e->getMessage()
+                'message' => 'Gagal menghapus dan mengatur ulang urutan kasus.'
             ], 500);
         }
         exit;
@@ -497,9 +483,10 @@ if ($method === 'GET') {
             'message' => $submitted ? 'Test berhasil dikirimkan.' : 'Progress test berhasil disimpan.'
         ]);
     } catch (PDOException $e) {
+        appLog('ERROR', 'student-test', 'save test error: ' . $e->getMessage());
         sendJson([
             'success' => false,
-            'message' => 'Gagal menyimpan test: ' . $e->getMessage()
+            'message' => 'Gagal menyimpan test.'
         ], 500);
     }
 } else {

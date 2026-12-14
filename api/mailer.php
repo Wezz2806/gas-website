@@ -41,16 +41,20 @@ function sendOtpEmail($toEmail, $otpCode, $fullName) {
         }
     }
 
-    // Jika username dan password SMTP kosong, kita buat log simulasi OTP
-    // Ini sangat membantu agar pendevelopan tidak stuck ketika belum ada akun SMTP rill!
+    // Jika username dan password SMTP kosong, tulis log simulasi di luar webroot (dev only)
     if (empty($smtp_user) || empty($smtp_pass)) {
-        $log_dir = __DIR__ . '/../logs';
+        global $is_production;
+        if (!empty($is_production)) {
+            error_log('SMTP belum dikonfigurasi di lingkungan produksi; OTP email tidak dikirim.');
+            return false;
+        }
+        $log_dir = sys_get_temp_dir() . '/gas_logs';
         if (!is_dir($log_dir)) {
-            mkdir($log_dir, 0777, true);
+            @mkdir($log_dir, 0750, true);
         }
         $log_msg = "[" . date('Y-m-d H:i:s') . "] SIMULASI EMAIL OTP ke $toEmail ($fullName): $otpCode\n";
-        file_put_contents($log_dir . '/otp_emails.log', $log_msg, FILE_APPEND);
-        return true; // Simulasikan sukses pengiriman
+        @file_put_contents($log_dir . '/otp_emails.log', $log_msg, FILE_APPEND);
+        return true;
     }
 
     $mail = new PHPMailer(true);

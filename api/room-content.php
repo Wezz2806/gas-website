@@ -63,9 +63,8 @@ if ($method === 'GET') {
     }
 } elseif ($method === 'POST') {
     // Admin only
-    if (!isset($_SESSION['user']) || $_SESSION['user']['role'] !== 'admin') {
-        sendJson(['success' => false, 'message' => 'Akses ditolak.'], 403);
-    }
+    $adminId = requireAdmin();
+    releaseSession();
 
     $body = getRequestBody();
     $action = isset($body['action']) ? trim($body['action']) : '';
@@ -131,6 +130,7 @@ if ($method === 'GET') {
         try {
             $stmt = $pdo->prepare("DELETE FROM room_ecopedia WHERE id = :id AND room_id = :room_id");
             $stmt->execute(['id' => $id, 'room_id' => $roomId]);
+            logAdminAudit($pdo, $adminId, 'delete_ecopedia', 'ecopedia', (string)$id, $roomId);
             sendJson(['success' => true, 'message' => 'Materi berhasil dihapus.']);
         } catch (PDOException $e) {
             error_log('delete_ecopedia error: ' . $e->getMessage());
@@ -253,6 +253,7 @@ if ($method === 'GET') {
                 $deleted = $stmt->rowCount();
             }
 
+            logAdminAudit($pdo, $adminId, 'delete_meeting', 'meeting', $meetingCode !== '' ? $meetingCode : (string)$id, $roomId, ['deleted_rows' => $deleted]);
             sendJson(['success' => true, 'message' => 'Pertemuan berhasil dihapus.', 'deleted_rows' => $deleted]);
         } catch (PDOException $e) {
             error_log('delete_meeting error: ' . $e->getMessage());
@@ -276,11 +277,12 @@ if ($method === 'GET') {
             $ins->execute(['room_id' => $roomId]);
             $pdo->commit();
 
+            logAdminAudit($pdo, $adminId, 'reset_ecopedia_default', 'ecopedia', null, $roomId);
             sendJson(['success' => true, 'message' => 'Materi EcoPedia berhasil dikembalikan ke default kelas.']);
         } catch (PDOException $e) {
             if ($pdo->inTransaction()) $pdo->rollBack();
-            error_log('reset_ecopedia_default error: ' . $e->getMessage());
-            sendJson(['success' => false, 'message' => 'Gagal mengembalikan ke default: ' . $e->getMessage()], 500);
+            appLog('ERROR', 'room-content', 'reset_ecopedia_default error: ' . $e->getMessage(), ['room_id' => $roomId]);
+            sendJson(['success' => false, 'message' => 'Gagal mengembalikan materi ke default.'], 500);
         }
     }
 
@@ -326,11 +328,12 @@ if ($method === 'GET') {
             }
             $pdo->commit();
 
+            logAdminAudit($pdo, $adminId, 'apply_ecopedia_to_all', 'ecopedia', null, $roomId, ['target_rooms_count' => count($allRooms)]);
             sendJson(['success' => true, 'message' => 'Materi EcoPedia berhasil diterapkan pada semua kelas.']);
         } catch (PDOException $e) {
             if ($pdo->inTransaction()) $pdo->rollBack();
-            error_log('apply_ecopedia_to_all error: ' . $e->getMessage());
-            sendJson(['success' => false, 'message' => 'Gagal menerapkan ke semua kelas: ' . $e->getMessage()], 500);
+            appLog('ERROR', 'room-content', 'apply_ecopedia_to_all error: ' . $e->getMessage(), ['room_id' => $roomId]);
+            sendJson(['success' => false, 'message' => 'Gagal menerapkan materi ke semua kelas.'], 500);
         }
     }
 
@@ -350,11 +353,12 @@ if ($method === 'GET') {
             $ins->execute(['room_id' => $roomId]);
             $pdo->commit();
 
+            logAdminAudit($pdo, $adminId, 'reset_meetings_default', 'meeting', null, $roomId);
             sendJson(['success' => true, 'message' => 'Modul pertemuan LKM berhasil dikembalikan ke default kelas.']);
         } catch (PDOException $e) {
             if ($pdo->inTransaction()) $pdo->rollBack();
-            error_log('reset_meetings_default error: ' . $e->getMessage());
-            sendJson(['success' => false, 'message' => 'Gagal mengembalikan ke default: ' . $e->getMessage()], 500);
+            appLog('ERROR', 'room-content', 'reset_meetings_default error: ' . $e->getMessage(), ['room_id' => $roomId]);
+            sendJson(['success' => false, 'message' => 'Gagal mengembalikan modul ke default.'], 500);
         }
     }
 
@@ -399,11 +403,12 @@ if ($method === 'GET') {
             }
             $pdo->commit();
 
+            logAdminAudit($pdo, $adminId, 'apply_meetings_to_all', 'meeting', null, $roomId, ['target_rooms_count' => count($allRooms)]);
             sendJson(['success' => true, 'message' => 'Modul pertemuan LKM berhasil diterapkan pada semua kelas.']);
         } catch (PDOException $e) {
             if ($pdo->inTransaction()) $pdo->rollBack();
-            error_log('apply_meetings_to_all error: ' . $e->getMessage());
-            sendJson(['success' => false, 'message' => 'Gagal menerapkan ke semua kelas: ' . $e->getMessage()], 500);
+            appLog('ERROR', 'room-content', 'apply_meetings_to_all error: ' . $e->getMessage(), ['room_id' => $roomId]);
+            sendJson(['success' => false, 'message' => 'Gagal menerapkan modul ke semua kelas.'], 500);
         }
     }
 
@@ -431,11 +436,12 @@ if ($method === 'GET') {
             }
             $pdo->commit();
 
+            logAdminAudit($pdo, $adminId, 'reset_ecochallenge_default', 'ecochallenge', null, $roomId > 0 ? $roomId : null);
             sendJson(['success' => true, 'message' => 'Modul EcoChallenge berhasil dikembalikan ke default kelas.']);
         } catch (PDOException $e) {
             if ($pdo->inTransaction()) $pdo->rollBack();
-            error_log('reset_ecochallenge_default error: ' . $e->getMessage());
-            sendJson(['success' => false, 'message' => 'Gagal mengembalikan ke default: ' . $e->getMessage()], 500);
+            appLog('ERROR', 'room-content', 'reset_ecochallenge_default error: ' . $e->getMessage(), ['room_id' => $roomId]);
+            sendJson(['success' => false, 'message' => 'Gagal mengembalikan EcoChallenge ke default.'], 500);
         }
     }
 
@@ -498,11 +504,12 @@ if ($method === 'GET') {
             }
             $pdo->commit();
 
+            logAdminAudit($pdo, $adminId, 'apply_ecochallenge_to_all', 'ecochallenge', null, $roomId > 0 ? $roomId : null, ['target_rooms_count' => count($allRooms)]);
             sendJson(['success' => true, 'message' => 'Modul EcoChallenge berhasil diterapkan pada semua kelas.']);
         } catch (PDOException $e) {
             if ($pdo->inTransaction()) $pdo->rollBack();
-            error_log('apply_ecochallenge_to_all error: ' . $e->getMessage());
-            sendJson(['success' => false, 'message' => 'Gagal menerapkan ke semua kelas: ' . $e->getMessage()], 500);
+            appLog('ERROR', 'room-content', 'apply_ecochallenge_to_all error: ' . $e->getMessage(), ['room_id' => $roomId]);
+            sendJson(['success' => false, 'message' => 'Gagal menerapkan EcoChallenge ke semua kelas.'], 500);
         }
     }
 }

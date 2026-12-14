@@ -12,21 +12,18 @@ if ($method === 'GET') {
         sendJson([
             'success' => true,
             'news' => $news
-        ]);
+        ], 200, 120);
     } catch (PDOException $e) {
+        appLog('ERROR', 'ecoupdate', 'GET error: ' . $e->getMessage());
         sendJson([
             'success' => false,
-            'message' => 'Gagal mengambil data berita: ' . $e->getMessage()
+            'message' => 'Gagal mengambil data berita.'
         ], 500);
     }
 } elseif ($method === 'POST') {
     // PROTEKSI ADMIN
-    if (!isset($_SESSION['user']) || $_SESSION['user']['role'] !== 'admin') {
-        sendJson([
-            'success' => false,
-            'message' => 'Akses ditolak. Hanya Administrator yang dapat mengedit EcoUpdate.'
-        ], 403);
-    }
+    requireAdmin();
+    releaseSession();
 
     $body = getRequestBody();
     $action = isset($body['action']) ? $body['action'] : '';
@@ -49,9 +46,10 @@ if ($method === 'GET') {
                 'message' => 'Berita berhasil dihapus.'
             ]);
         } catch (PDOException $e) {
+            appLog('ERROR', 'ecoupdate', 'delete error: ' . $e->getMessage());
             sendJson([
                 'success' => false,
-                'message' => 'Gagal menghapus berita: ' . $e->getMessage()
+                'message' => 'Gagal menghapus berita.'
             ], 500);
         }
     } else {
@@ -125,20 +123,17 @@ if ($method === 'GET') {
                 ]);
             }
         } catch (PDOException $e) {
+            appLog('ERROR', 'ecoupdate', 'save error: ' . $e->getMessage());
             sendJson([
                 'success' => false,
-                'message' => 'Gagal memproses data berita: ' . $e->getMessage()
+                'message' => 'Gagal memproses data berita.'
             ], 500);
         }
     }
 } elseif ($method === 'DELETE') {
     // PROTEKSI ADMIN
-    if (!isset($_SESSION['user']) || $_SESSION['user']['role'] !== 'admin') {
-        sendJson([
-            'success' => false,
-            'message' => 'Akses ditolak.'
-        ], 403);
-    }
+    requireAdmin();
+    releaseSession();
 
     $id = isset($_GET['id']) ? (int)$_GET['id'] : null;
     if (!$id) {
@@ -156,9 +151,10 @@ if ($method === 'GET') {
             'message' => 'Berita berhasil dihapus.'
         ]);
     } catch (PDOException $e) {
+        appLog('ERROR', 'ecoupdate', 'DELETE error: ' . $e->getMessage());
         sendJson([
             'success' => false,
-            'message' => 'Gagal menghapus berita: ' . $e->getMessage()
+            'message' => 'Gagal menghapus berita.'
         ], 500);
     }
 } else {

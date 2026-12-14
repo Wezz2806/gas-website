@@ -82,8 +82,9 @@ try {
     ]);
 
 } catch (PDOException $e) {
+    appLog('ERROR', 'reset-password', 'Gagal mereset password: ' . $e->getMessage());
     sendJson([
         'success' => false,
-        'message' => 'Terjadi kesalahan sistem saat mereset password: ' . $e->getMessage()
+        'message' => 'Terjadi kesalahan sistem saat mereset password.'
     ], 500);
 }

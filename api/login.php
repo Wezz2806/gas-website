@@ -90,8 +90,9 @@ try {
     ]);
 
 } catch (PDOException $e) {
+    appLog('ERROR', 'login', 'Gagal saat proses login: ' . $e->getMessage());
     sendJson([
         'success' => false,
-        'message' => 'Terjadi kesalahan sistem saat masuk: ' . $e->getMessage()
+        'message' => 'Terjadi kesalahan sistem saat masuk.'
     ], 500);
 }

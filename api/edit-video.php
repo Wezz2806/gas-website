@@ -57,6 +57,7 @@ if (!empty($duration)) {
 try {
     // Pastikan video ini milik murid yang sedang login (atau admin)
     $user_role = $_SESSION['user']['role'] ?? '';
+    releaseSession();
     if ($user_role === 'admin') {
         $stmt = $pdo->prepare("SELECT id, filename, original_name, duration FROM eco_creation_videos WHERE id = :id LIMIT 1");
         $stmt->execute(['id' => $video_id]);
@@ -138,8 +139,8 @@ try {
                 $final_duration = empty($duration) ? '00:00' : $duration;
             } else {
                 $lastErr = error_get_last();
-                $detail = $lastErr ? ' (' . $lastErr['message'] . ')' : '';
-                sendJson(['success' => false, 'message' => 'Gagal memindahkan file video baru ke folder server' . $detail . '.'], 500);
+                appLog('ERROR', 'edit-video', 'Gagal memindahkan file video pengganti', ['php_err' => $lastErr['message'] ?? null]);
+                sendJson(['success' => false, 'message' => 'Gagal memindahkan file video baru ke folder server.'], 500);
             }
         }
     }
@@ -179,6 +180,6 @@ try {
         ]
     ]);
 } catch (PDOException $e) {
-    error_log('edit-video.php error: ' . $e->getMessage());
-    sendJson(['success' => false, 'message' => 'Kesalahan database saat memperbarui video: ' . $e->getMessage()], 500);
+    appLog('ERROR', 'edit-video', 'DB error saat memperbarui video: ' . $e->getMessage(), ['video_id' => $video_id]);
+    sendJson(['success' => false, 'message' => 'Kesalahan database saat memperbarui video.'], 500);
 }

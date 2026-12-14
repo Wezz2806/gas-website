@@ -43,8 +43,9 @@ try {
     ]);
 
 } catch (PDOException $e) {
+    appLog('ERROR', 'admin/users', 'Gagal mengambil daftar pengguna: ' . $e->getMessage());
     sendJson([
         'success' => false,
-        'message' => 'Terjadi kesalahan basis data: ' . $e->getMessage()
+        'message' => 'Terjadi kesalahan basis data saat memuat pengguna.'
     ], 500);
 }

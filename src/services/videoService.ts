@@ -273,6 +273,37 @@ export const videoService = {
     return true;
   },
 
+  /**
+   * Mengunduh berkas video karya murid (khusus Guru/Admin) dengan token sesi aman.
+   */
+  async downloadVideo(video: VideoItem): Promise<void> {
+    const response = await apiFetch(`${API_BASE}/download-video.php?video_id=${video.id}`, {
+      method: 'GET',
+    });
+
+    if (!response.ok) {
+      const errData = await parseResponseSafe(response);
+      throw new Error(errData.message || 'Gagal mengunduh video dari server.');
+    }
+
+    const blob = await response.blob();
+    const ext = (video.filename?.split('.').pop() || video.original_name?.split('.').pop() || 'mp4').toLowerCase();
+    const rawBase = video.title
+      ? (video.student_name ? `${video.title} - ${video.student_name}` : video.title)
+      : (video.original_name?.replace(/\.[^.]+$/, '') || `video_${video.id}`);
+    const safeBase = rawBase.replace(/[\\/:*?"<>|]+/g, '-').trim() || `video_${video.id}`;
+    const downloadFilename = `${safeBase}.${ext}`;
+
+    const blobUrl = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = blobUrl;
+    link.download = downloadFilename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 1500);
+  },
+
   async getVideoComments(videoId: number): Promise<VideoComment[]> {
     const response = await apiFetch(`${API_BASE}/get-video-comments.php?video_id=${videoId}`, {
       method: 'GET',

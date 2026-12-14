@@ -9,6 +9,7 @@ require_once 'config.php';
 $method  = $_SERVER['REQUEST_METHOD'];
 $userId  = requireAuth();
 $isAdmin = isset($_SESSION['user']) && $_SESSION['user']['role'] === 'admin';
+releaseSession();
 
 // Helper: Verifikasi keanggotaan kelas
 function verifyRoomAccess(PDO $pdo, int $roomId, int $userId, bool $isAdmin): bool {

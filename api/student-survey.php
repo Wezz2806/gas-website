@@ -80,9 +80,10 @@ if ($method === 'GET' && isset($_GET['action']) && trim($_GET['action']) === 'ge
             'questions' => $questions
         ]);
     } catch (PDOException $e) {
+        appLog('ERROR', 'student-survey', 'Gagal mengambil pertanyaan angket: ' . $e->getMessage());
         sendJson([
             'success' => false,
-            'message' => 'Gagal mengambil data pertanyaan angket: ' . $e->getMessage()
+            'message' => 'Gagal mengambil data pertanyaan angket.'
         ], 500);
     }
     exit;
@@ -103,12 +104,7 @@ if ($method === 'GET') {
 
     if ($action === 'get_students') {
         // ADMIN ONLY: get list of students who submitted surveys
-        if ($currentUser['role'] !== 'admin') {
-            sendJson([
-                'success' => false,
-                'message' => 'Akses ditolak.'
-            ], 403);
-        }
+        requireAdmin();
 
         try {
             $roomId = isset($_GET['room_id']) ? (int)$_GET['room_id'] : 0;
@@ -137,9 +133,10 @@ if ($method === 'GET') {
                 'students' => $students
             ]);
         } catch (PDOException $e) {
+            appLog('ERROR', 'student-survey', 'get_students error: ' . $e->getMessage());
             sendJson([
                 'success' => false,
-                'message' => 'Gagal mengambil data survei murid: ' . $e->getMessage()
+                'message' => 'Gagal mengambil data survei murid.'
             ], 500);
         }
         exit;
@@ -178,9 +175,10 @@ if ($method === 'GET') {
             ]);
         }
     } catch (PDOException $e) {
+        appLog('ERROR', 'student-survey', 'GET survey error: ' . $e->getMessage());
         sendJson([
             'success' => false,
-            'message' => 'Gagal mengambil data survei: ' . $e->getMessage()
+            'message' => 'Gagal mengambil data survei.'
         ], 500);
     }
 } elseif ($method === 'POST') {
@@ -189,9 +187,8 @@ if ($method === 'GET') {
 
     // ADMIN: Hapus data angket satu murid
     if ($action === 'delete_submission') {
-        if ($currentUser['role'] !== 'admin') {
-            sendJson(['success' => false, 'message' => 'Akses ditolak.'], 403);
-        }
+        requireAdmin();
+        releaseSession();
         $studentId = isset($body['student_id']) ? (int)$body['student_id'] : 0;
         if ($studentId <= 0) {
             sendJson(['success' => false, 'message' => 'ID Murid tidak valid.'], 400);
@@ -201,16 +198,16 @@ if ($method === 'GET') {
             $stmt->execute(['student_id' => $studentId]);
             sendJson(['success' => true, 'message' => 'Data angket murid berhasil dihapus.']);
         } catch (PDOException $e) {
-            sendJson(['success' => false, 'message' => 'Gagal menghapus data angket: ' . $e->getMessage()], 500);
+            appLog('ERROR', 'student-survey', 'delete_submission error: ' . $e->getMessage());
+            sendJson(['success' => false, 'message' => 'Gagal menghapus data angket.'], 500);
         }
         exit;
     }
 
     // ADMIN: Simpan daftar butir pertanyaan angket
     if ($action === 'save_questions') {
-        if ($currentUser['role'] !== 'admin') {
-            sendJson(['success' => false, 'message' => 'Akses ditolak.'], 403);
-        }
+        requireAdmin();
+        releaseSession();
         $questions = $body['questions'] ?? [];
         $roomId = isset($body['room_id']) ? (int)$body['room_id'] : 0;
         if (!is_array($questions)) {
@@ -279,16 +276,16 @@ if ($method === 'GET') {
             ]);
         } catch (PDOException $e) {
             $pdo->rollBack();
-            sendJson(['success' => false, 'message' => 'Gagal menyimpan pertanyaan angket: ' . $e->getMessage()], 500);
+            appLog('ERROR', 'student-survey', 'save_questions error: ' . $e->getMessage());
+            sendJson(['success' => false, 'message' => 'Gagal menyimpan pertanyaan angket.'], 500);
         }
         exit;
     }
 
     // ADMIN: Reset pertanyaan angket ke butir baku awal
     if ($action === 'reset_questions') {
-        if ($currentUser['role'] !== 'admin') {
-            sendJson(['success' => false, 'message' => 'Akses ditolak.'], 403);
-        }
+        requireAdmin();
+        releaseSession();
 
         $roomId = isset($body['room_id']) ? (int)$body['room_id'] : 0;
         $pdo->beginTransaction();
@@ -326,7 +323,8 @@ if ($method === 'GET') {
             ]);
         } catch (PDOException $e) {
             $pdo->rollBack();
-            sendJson(['success' => false, 'message' => 'Gagal mereset pertanyaan angket: ' . $e->getMessage()], 500);
+            appLog('ERROR', 'student-survey', 'reset_questions error: ' . $e->getMessage());
+            sendJson(['success' => false, 'message' => 'Gagal mereset pertanyaan angket.'], 500);
         }
         exit;
     }
@@ -378,9 +376,10 @@ if ($method === 'GET') {
             'message' => 'Angket respon berhasil disimpan.'
         ]);
     } catch (PDOException $e) {
+        appLog('ERROR', 'student-survey', 'save survey error: ' . $e->getMessage());
         sendJson([
             'success' => false,
-            'message' => 'Gagal menyimpan angket respon: ' . $e->getMessage()
+            'message' => 'Gagal menyimpan angket respon.'
         ], 500);
     }
 } else {

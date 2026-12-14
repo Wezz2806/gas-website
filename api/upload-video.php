@@ -23,6 +23,7 @@ $user_id = getAuthUserId();
 if ($user_id === null) {
     sendJson(['success' => false, 'message' => 'Sesi tidak aktif atau telah berakhir. Silakan login kembali.'], 401);
 }
+releaseSession();
 
 // Pastikan user benar-benar ada di database untuk mencegah foreign key failure
 try {
@@ -195,14 +196,14 @@ if (move_uploaded_file($file_tmp, $target_file)) {
             ]
         ]);
     } catch (PDOException $e) {
-        error_log('upload-video.php DB error: ' . $e->getMessage());
+        appLog('ERROR', 'upload-video', 'DB error saat menyimpan video: ' . $e->getMessage());
         if (file_exists($target_file)) {
             @unlink($target_file);
         }
-        sendJson(['success' => false, 'message' => 'Kesalahan database saat menyimpan informasi video: ' . $e->getMessage()], 500);
+        sendJson(['success' => false, 'message' => 'Kesalahan database saat menyimpan informasi video.'], 500);
     }
 } else {
     $lastErr = error_get_last();
-    $detail = $lastErr ? ' (' . $lastErr['message'] . ')' : '';
-    sendJson(['success' => false, 'message' => 'Gagal memindahkan file video ke server' . $detail . '. Pastikan ukuran file tidak melebihi batas upload dan folder penyimpanan memiliki izin tulis.'], 500);
+    appLog('ERROR', 'upload-video', 'Gagal memindahkan file video upload', ['php_err' => $lastErr['message'] ?? null]);
+    sendJson(['success' => false, 'message' => 'Gagal memindahkan file video ke server. Pastikan ukuran file tidak melebihi batas upload dan folder penyimpanan memiliki izin tulis.'], 500);
 }

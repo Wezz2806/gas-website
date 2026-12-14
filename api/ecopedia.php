@@ -12,21 +12,18 @@ if ($method === 'GET') {
         sendJson([
             'success' => true,
             'books' => $books
-        ]);
+        ], 200, 60);
     } catch (PDOException $e) {
+        appLog('ERROR', 'ecopedia', 'GET error: ' . $e->getMessage());
         sendJson([
             'success' => false,
-            'message' => 'Gagal mengambil data buku: ' . $e->getMessage()
+            'message' => 'Gagal mengambil data buku.'
         ], 500);
     }
 } elseif ($method === 'POST') {
     // PROTEKSI ADMIN
-    if (!isset($_SESSION['user']) || $_SESSION['user']['role'] !== 'admin') {
-        sendJson([
-            'success' => false,
-            'message' => 'Akses ditolak. Hanya Administrator yang dapat mengubah data EcoPedia.'
-        ], 403);
-    }
+    requireAdmin();
+    releaseSession();
 
     $body = getRequestBody();
     $action = isset($body['action']) ? trim($body['action']) : '';
@@ -47,9 +44,10 @@ if ($method === 'GET') {
                 'message' => 'Buku berhasil dihapus.'
             ]);
         } catch (PDOException $e) {
+            appLog('ERROR', 'ecopedia', 'delete error: ' . $e->getMessage());
             sendJson([
                 'success' => false,
-                'message' => 'Gagal menghapus buku: ' . $e->getMessage()
+                'message' => 'Gagal menghapus buku.'
             ], 500);
         }
         exit;
@@ -108,9 +106,10 @@ if ($method === 'GET') {
             ]);
         }
     } catch (PDOException $e) {
+        appLog('ERROR', 'ecopedia', 'save error: ' . $e->getMessage());
         sendJson([
             'success' => false,
-            'message' => 'Gagal memproses data buku: ' . $e->getMessage()
+            'message' => 'Gagal memproses data buku.'
         ], 500);
     }
 } else {

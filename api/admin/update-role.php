@@ -12,7 +12,8 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 }
 
 // Proteksi Sesi & Akses Admin
-requireAdmin();
+$adminId = requireAdmin();
+releaseSession();
 
 $body = getRequestBody();
 $userId = isset($body['userId']) ? (int)$body['userId'] : null;
@@ -59,6 +60,12 @@ try {
         'role' => $newRole,
         'id' => $userId
     ]);
+
+    logAdminAudit($pdo, $adminId, 'update_user_role', 'user', (string)$userId, null, [
+        'email'    => $user['email'],
+        'old_role' => $user['role'],
+        'new_role' => $newRole,
+    ]);
     
     sendJson([
         'success' => true,
@@ -66,8 +73,9 @@ try {
     ]);
 
 } catch (PDOException $e) {
+    appLog('ERROR', 'admin/update-role', 'Gagal mengubah role pengguna: ' . $e->getMessage(), ['target_user_id' => $userId]);
     sendJson([
         'success' => false,
-        'message' => 'Terjadi kesalahan basis data: ' . $e->getMessage()
+        'message' => 'Terjadi kesalahan basis data saat memperbarui role.'
     ], 500);
 }

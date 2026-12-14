@@ -1,98 +1,121 @@
 <?php
-header("Access-Control-Allow-Origin: *");
-header("Access-Control-Allow-Headers: *");
-header("Access-Control-Allow-Methods: GET, POST, OPTIONS");
-header("Content-Type: application/json");
+// api/get-news-cover.php
+require_once __DIR__ . '/lib/url_safety.php';
+
+$origin = $_SERVER['HTTP_ORIGIN'] ?? '';
+$allowedOrigins = [
+    'http://localhost:5173',
+    'http://127.0.0.1:5173',
+    'http://localhost:3000',
+    'http://127.0.0.1:3000',
+    'https://gas-website.netlify.app',
+    'https://gaslearn.netlify.app',
+    'https://gas-website-production-46db.up.railway.app',
+];
+$frontendEnv = getenv('FRONTEND_URL');
+if ($frontendEnv) {
+    $allowedOrigins = array_merge($allowedOrigins, array_filter(array_map('trim', explode(',', $frontendEnv))));
+}
+if ($origin && in_array($origin, $allowedOrigins, true)) {
+    header("Access-Control-Allow-Origin: $origin");
+    header('Vary: Origin');
+} else {
+    header('Access-Control-Allow-Origin: https://gaslearn.netlify.app');
+}
+header('Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With, X-Session-Token');
+header('Access-Control-Allow-Methods: GET, OPTIONS');
+header('Content-Type: application/json; charset=utf-8');
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
+    http_response_code(200);
     exit(0);
 }
 
-$url = isset($_GET['url']) ? $_GET['url'] : '';
+$url = isset($_GET['url']) ? trim($_GET['url']) : '';
 
 if (empty($url)) {
     echo json_encode(['error' => 'URL is required']);
     exit;
 }
 
-// Validate URL
-if (!filter_var($url, FILTER_VALIDATE_URL)) {
-    echo json_encode(['error' => 'Invalid URL']);
+if (!isSafePublicUrl($url)) {
+    http_response_code(400);
+    echo json_encode(['error' => 'Invalid or disallowed URL']);
     exit;
 }
 
-// Simple local cache to speed up requests and avoid overloading target servers
-$cacheDir = __DIR__ . '/cache';
+// Simpan cache di direktori temporer sistem (di luar repo & webroot)
+$cacheDir = sys_get_temp_dir() . '/gas_news_cache';
 if (!is_dir($cacheDir)) {
-    mkdir($cacheDir, 0777, true);
+    @mkdir($cacheDir, 0755, true);
 }
 $cacheFile = $cacheDir . '/' . md5($url) . '.json';
-$cacheTime = 86400; // 24 hours
+$cacheTime = 86400; // 24 jam
 
 if (file_exists($cacheFile) && (time() - filemtime($cacheFile)) < $cacheTime) {
-    $cachedData = file_get_contents($cacheFile);
+    $cachedData = @file_get_contents($cacheFile);
     if ($cachedData !== false) {
+        header('Cache-Control: public, max-age=86400');
         echo $cachedData;
         exit;
     }
 }
 
-// Fetch content using curl with standard User-Agent
-$ch = curl_init();
-curl_setopt($ch, CURLOPT_URL, $url);
-curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);
-curl_setopt($ch, CURLOPT_USERAGENT, 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36');
-curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 2);
-curl_setopt($ch, CURLOPT_TIMEOUT, 3);
-curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
+// Pembersihan file cache kedaluwarsa (> 7 hari) secara probabilistik (2%)
+if (mt_rand(1, 50) === 1 && is_dir($cacheDir)) {
+    $cutoff = time() - (7 * 86400);
+    foreach (glob($cacheDir . '/*.json') ?: [] as $oldFile) {
+        if (@filemtime($oldFile) < $cutoff) {
+            @unlink($oldFile);
+        }
+    }
+}
 
-$html = curl_exec($ch);
-$httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-curl_close($ch);
+$fetched = fetchSafePublicUrl($url, [], 3, 3);
+if (!empty($fetched['blocked'])) {
+    http_response_code(400);
+    echo json_encode(['error' => 'Invalid or disallowed redirect target']);
+    exit;
+}
+
+$html = $fetched['body'];
+$httpCode = $fetched['http_code'];
 
 if ($httpCode !== 200 || !$html) {
     echo json_encode(['error' => 'Failed to fetch the URL', 'http_code' => $httpCode]);
     exit;
 }
 
-// Parse HTML to extract og:image or twitter:image
 $imageUrl = '';
-
-// Regex for og:image
 if (preg_match('/<meta[^>]*property=["\']og:image["\'][^>]*content=["\']([^"\']+)["\']/i', $html, $matches)) {
     $imageUrl = $matches[1];
 } elseif (preg_match('/<meta[^>]*content=["\']([^"\']+)["\'][^>]*property=["\']og:image["\']/i', $html, $matches)) {
     $imageUrl = $matches[1];
-}
-// Fallback to twitter:image
-elseif (preg_match('/<meta[^>]*name=["\']twitter:image["\'][^>]*content=["\']([^"\']+)["\']/i', $html, $matches)) {
+} elseif (preg_match('/<meta[^>]*name=["\']twitter:image["\'][^>]*content=["\']([^"\']+)["\']/i', $html, $matches)) {
     $imageUrl = $matches[1];
 } elseif (preg_match('/<meta[^>]*content=["\']([^"\']+)["\'][^>]*name=["\']twitter:image["\']/i', $html, $matches)) {
     $imageUrl = $matches[1];
 }
 
-// Clean and resolve relative URLs
 if (!empty($imageUrl)) {
     $imageUrl = html_entity_decode($imageUrl);
     if (strpos($imageUrl, '//') === 0) {
         $parsedUrl = parse_url($url);
-        $scheme = isset($parsedUrl['scheme']) ? $parsedUrl['scheme'] : 'https';
+        $scheme = $parsedUrl['scheme'] ?? 'https';
         $imageUrl = $scheme . ':' . $imageUrl;
     } elseif (strpos($imageUrl, '/') === 0) {
         $parsedUrl = parse_url($url);
-        $scheme = isset($parsedUrl['scheme']) ? $parsedUrl['scheme'] : 'https';
-        $host = isset($parsedUrl['host']) ? $parsedUrl['host'] : '';
+        $scheme = $parsedUrl['scheme'] ?? 'https';
+        $host = $parsedUrl['host'] ?? '';
         $imageUrl = $scheme . '://' . $host . $imageUrl;
     }
 }
 
-$response = [
-    'url' => $url,
-    'image' => $imageUrl
-];
+$jsonResponse = json_encode([
+    'url'   => $url,
+    'image' => $imageUrl,
+], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
 
-$jsonResponse = json_encode($response);
-file_put_contents($cacheFile, $jsonResponse);
-
+@file_put_contents($cacheFile, $jsonResponse);
+header('Cache-Control: public, max-age=86400');
 echo $jsonResponse;

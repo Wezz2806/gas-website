@@ -84,8 +84,9 @@ try {
     ], 201); // Created
 
 } catch (PDOException $e) {
+    appLog('ERROR', 'register', 'Gagal mendaftarkan user baru: ' . $e->getMessage());
     sendJson([
         'success' => false,
-        'message' => 'Terjadi kesalahan sistem saat melakukan pendaftaran: ' . $e->getMessage()
+        'message' => 'Terjadi kesalahan sistem saat melakukan pendaftaran.'
     ], 500);
 }

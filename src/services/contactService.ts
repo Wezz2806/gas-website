@@ -1,10 +1,16 @@
 // src/services/contactService.ts
 import { RoomContact } from '../types';
+import { getCached, setCached, invalidateCache } from './cache';
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api';
+const CONTACTS_CACHE_TTL_MS = 60_000;
 
 export const contactService = {
   async getRoomContacts(roomId: number): Promise<RoomContact[]> {
+    const cacheKey = `contacts:${roomId}`;
+    const cached = getCached<RoomContact[]>(cacheKey);
+    if (cached) return cached;
+
     const res = await fetch(`${API_BASE}/room-contacts.php?room_id=${roomId}`, {
       method: 'GET',
       credentials: 'include',
@@ -14,7 +20,7 @@ export const contactService = {
     if (!res.ok || !data.success) {
       throw new Error(data.message || 'Gagal memuat kontak kelas');
     }
-    return (data.contacts || []).map((c: any) => ({
+    const mapped: RoomContact[] = (data.contacts || []).map((c: any) => ({
       id: Number(c.id),
       room_id: Number(c.room_id),
       name: c.name || '',
@@ -26,6 +32,8 @@ export const contactService = {
       avatar_url: c.avatar_url || null,
       sort_order: Number(c.sort_order || 0)
     }));
+    setCached(cacheKey, mapped, CONTACTS_CACHE_TTL_MS);
+    return mapped;
   },
 
   async saveRoomContact(roomId: number, contact: {
@@ -53,6 +61,7 @@ export const contactService = {
     if (!res.ok || !data.success) {
       throw new Error(data.message || 'Gagal menyimpan kontak');
     }
+    invalidateCache(`contacts:${roomId}`);
   },
 
   async deleteRoomContact(roomId: number, contactId: number): Promise<void> {
@@ -70,6 +79,7 @@ export const contactService = {
     if (!res.ok || !data.success) {
       throw new Error(data.message || 'Gagal menghapus kontak');
     }
+    invalidateCache(`contacts:${roomId}`);
   },
 
   async copyFromRoom(roomId: number, fromRoomId: number): Promise<string> {
@@ -87,6 +97,7 @@ export const contactService = {
     if (!res.ok || !data.success) {
       throw new Error(data.message || 'Gagal menyalin kontak');
     }
+    invalidateCache(`contacts:${roomId}`);
     return data.message || 'Kontak berhasil disalin';
   }
 };

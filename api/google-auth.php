@@ -137,9 +137,10 @@ try {
     loginUserSession($new_user);
 
 } catch (Exception $e) {
+    appLog('ERROR', 'google-auth', 'Gagal memproses Google Login: ' . $e->getMessage());
     sendJson([
         'success' => false,
-        'message' => 'Terjadi kesalahan sistem saat memproses Google Login: ' . $e->getMessage()
+        'message' => 'Terjadi kesalahan sistem saat memproses Google Login.'
     ], 500);
 }
 

@@ -1,9 +1,10 @@
-FROM php:8.2-cli
+FROM php:8.2-apache
 
-# Install pdo_mysql untuk koneksi database
+# Install ekstensi PHP (pdo_mysql, zip, opcache) & aktifkan modul Apache
 RUN apt-get update -y && \
     apt-get install -y libmariadb-dev libzip-dev zip unzip && \
-    docker-php-ext-install pdo_mysql zip && \
+    docker-php-ext-install pdo_mysql zip opcache && \
+    a2enmod rewrite headers expires && \
     rm -rf /var/lib/apt/lists/*
 
 # Set working directory
@@ -12,12 +13,20 @@ WORKDIR /app
 # Copy semua file project
 COPY . /app/
 
-# Buat folder uploads dan subdirektori terkait
-RUN mkdir -p /app/uploads/videos /app/uploads/submissions /app/uploads/avatars /app/uploads/test && chmod -R 777 /app/uploads
+# Simpan cadangan gambar tes bawaan di luar mount point volume (/app/uploads)
+# agar tidak tertutup ketika Railway Persistent Volume terpasang di /app/uploads
+RUN mkdir -p /app/uploads_seed/test && \
+    if [ -d /app/uploads/test ]; then cp -a /app/uploads/test/. /app/uploads_seed/test/; fi && \
+    mkdir -p /app/uploads/videos /app/uploads/submissions /app/uploads/avatars /app/uploads/test /app/uploads/assignments /app/uploads/assignment_attachments && \
+    chown -R www-data:www-data /app/uploads
 
-# Enable concurrent worker processes for PHP built-in server (PHP 7.4+)
-# Handles parallel requests without serial queuing/blocking
-ENV PHP_CLI_SERVER_WORKERS=8
+# Salin konfigurasi Apache, PHP, & entrypoint
+COPY docker/apache/000-default.conf /etc/apache2/sites-available/000-default.conf
+COPY docker/apache/mpm_prefork.conf /etc/apache2/mods-available/mpm_prefork.conf
+COPY docker/apache/php-custom.ini /usr/local/etc/php/conf.d/99-gas-custom.ini
+COPY docker/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN chmod +x /usr/local/bin/docker-entrypoint.sh && \
+    echo "ServerName localhost" > /etc/apache2/conf-available/servername.conf && \
+    a2enconf servername
 
-# Jalankan PHP built-in server di port yang Railway tentukan dengan limit upload 100MB
-CMD php -d upload_max_filesize=100M -d post_max_size=110M -d memory_limit=256M -S 0.0.0.0:${PORT:-80} -t /app
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]

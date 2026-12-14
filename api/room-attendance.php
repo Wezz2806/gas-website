@@ -9,6 +9,7 @@ require_once 'config.php';
 $method  = $_SERVER['REQUEST_METHOD'];
 $userId  = requireAuth();
 $isAdmin = isset($_SESSION['user']) && $_SESSION['user']['role'] === 'admin';
+releaseSession();
 
 const ATT_STATUSES = ['hadir', 'izin', 'sakit', 'alpa'];
 
@@ -346,13 +347,13 @@ if ($method === 'POST') {
                     if ($sessRow) {
                         $roomId = (int)$sessRow['room_id'];
                         $sql = "
-                            INSERT INTO room_attendance_records (session_id, user_id, status, marked_by)
+                            INSERT INTO room_attendance_records (session_id, student_id, status, marked_by)
                             SELECT :sid, rm.user_id, 'alpa', 'admin'
                             FROM room_members rm
                             JOIN users u ON u.id = rm.user_id
                             WHERE rm.room_id = :rid AND u.role = 'student'
                               AND rm.user_id NOT IN (
-                                  SELECT user_id FROM room_attendance_records WHERE session_id = :sid2
+                                  SELECT student_id FROM room_attendance_records WHERE session_id = :sid2
                               )
                             ON DUPLICATE KEY UPDATE status = 'alpa', marked_by = 'admin'
                         ";
