@@ -8,3 +8,5 @@ vendor/
 brain/
 soal_source/
 api/cache/
+backups/
+logs/

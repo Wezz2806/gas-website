@@ -26,7 +26,11 @@ COPY docker/apache/mpm_prefork.conf /etc/apache2/mods-available/mpm_prefork.conf
 COPY docker/apache/php-custom.ini /usr/local/etc/php/conf.d/99-gas-custom.ini
 COPY docker/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh && \
+    rm -f /etc/apache2/mods-enabled/mpm_*.load /etc/apache2/mods-enabled/mpm_*.conf && \
+    a2enmod mpm_prefork && \
     echo "ServerName localhost" > /etc/apache2/conf-available/servername.conf && \
-    a2enconf servername
+    a2enconf servername && \
+    apache2ctl -t && \
+    apache2ctl -M | grep -F "mpm_prefork_module"
 
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
