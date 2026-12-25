@@ -2,6 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { ClipboardList, Loader2, Eye, Download, Calendar, User, FileText, ArrowRight, Upload, Plus, Trash2, Save, File, Table, Image, FlaskConical, DoorOpen } from 'lucide-react';
 import { Meeting, JournalRow, Room } from '../../types';
 import { roomService } from '../../services/roomService';
+import { supabase } from '../../lib/supabase';
+import { openOrDownloadDocument, removeDocuments } from '../../services/storageService';
 
 interface StudentSubmission {
   id: number;
@@ -9,7 +11,8 @@ interface StudentSubmission {
   meeting_title: string | null;
   filename: string;
   original_name: string;
-  status: 'pending' | 'graded';
+  storage_path?: string | null;
+  status: 'pending' | 'graded' | 'submitted';
   submitted_at: string;
   student_name: string;
   student_email: string;
@@ -50,99 +53,157 @@ export default function AdminEcolabView({ roomId }: AdminEcolabViewProps = {}) {
   const [tempGrade, setTempGrade] = useState<string>('');
   const [isSubmittingGrade, setIsSubmittingGrade] = useState(false);
 
-  const handleSaveLkmGrade = () => {
+  const handleSaveLkmGrade = async () => {
     if (!gradingSubmission) return;
     setIsSubmittingGrade(true);
-    fetch(`${API_BASE}/ecolab.php`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        action: 'grade_submission',
-        id: gradingSubmission.id,
-        grade: tempGrade !== '' ? parseInt(tempGrade, 10) : null
-      }),
-      credentials: 'include'
-    })
-      .then(res => res.json())
-      .then(data => {
-        if (data.success) {
-          alert('Nilai LKM berhasil disimpan!');
-          setSubmissions(prev => prev.map(sub => 
-            sub.id === gradingSubmission.id 
-              ? { ...sub, grade: tempGrade !== '' ? parseInt(tempGrade, 10) : null, status: 'graded' }
-              : sub
-          ));
-          setGradingSubmission(null);
-        } else {
-          alert(data.message || 'Gagal menyimpan nilai.');
-        }
-      })
-      .catch(() => alert('Terjadi kesalahan jaringan.'))
-      .finally(() => setIsSubmittingGrade(false));
+    const parsedGrade = tempGrade !== '' ? parseInt(tempGrade, 10) : null;
+    try {
+      const { error } = await supabase
+        .from('student_submissions')
+        .update({
+          grade: parsedGrade,
+          status: 'graded',
+          graded_at: new Date().toISOString()
+        })
+        .eq('id', gradingSubmission.id);
+
+      if (error) {
+        alert(error.message || 'Gagal menyimpan nilai.');
+      } else {
+        alert('Nilai LKM berhasil disimpan!');
+        setSubmissions(prev => prev.map(sub =>
+          sub.id === gradingSubmission.id
+            ? { ...sub, grade: parsedGrade, status: 'graded' }
+            : sub
+        ));
+        setGradingSubmission(null);
+      }
+    } catch (err: any) {
+      alert(err?.message || 'Gagal menyimpan nilai.');
+    } finally {
+      setIsSubmittingGrade(false);
+    }
   };
 
-  const handleDeleteSubmission = (sub: StudentSubmission) => {
+  const handleDeleteSubmission = async (sub: StudentSubmission) => {
     if (!window.confirm(`Hapus submisi "${sub.original_name}" dari ${sub.student_name}? Tindakan ini tidak dapat dibatalkan.`)) return;
-    fetch(`${API_BASE}/ecolab.php`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'delete_submission', id: sub.id }),
-      credentials: 'include'
-    })
-      .then(res => res.json())
-      .then(data => {
-        if (data.success) {
-          setSubmissions(prev => prev.filter(s => s.id !== sub.id));
-        } else {
-          alert(data.message || 'Gagal menghapus submisi.');
-        }
-      })
-      .catch(() => alert('Terjadi kesalahan jaringan.'));
+    try {
+      if (sub.storage_path) {
+        await removeDocuments([sub.storage_path]);
+      }
+      const { error } = await supabase
+        .from('student_submissions')
+        .delete()
+        .eq('id', sub.id);
+
+      if (error) {
+        alert(error.message || 'Gagal menghapus submisi.');
+      } else {
+        setSubmissions(prev => prev.filter(s => s.id !== sub.id));
+      }
+    } catch (err: any) {
+      alert(err?.message || 'Gagal menghapus submisi.');
+    }
   };
 
-  const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api';
-  const fetchJournalStudents = (roomId: number = selectedRoomId) => {
+  const fetchJournalStudents = async (rId: number = selectedRoomId) => {
     setIsLoadingJournal(true);
-    const url = roomId > 0
-      ? `${API_BASE}/sustainability-journal.php?action=get_students&room_id=${roomId}`
-      : `${API_BASE}/sustainability-journal.php?action=get_students`;
-    fetch(url, { credentials: 'include' })
-      .then(res => res.json())
-      .then(data => {
-        if (data.success && data.students) {
-          setJournalStudents(data.students);
-        } else {
-          setError(data.message || 'Gagal memuat data jurnal murid.');
+    try {
+      let allowedUserIds: Set<number> | null = null;
+      if (rId > 0) {
+        const { data: mems, error: memErr } = await supabase
+          .from('room_members')
+          .select('user_id')
+          .eq('room_id', rId);
+        if (memErr) throw memErr;
+        allowedUserIds = new Set((mems || []).map((m: any) => Number(m.user_id)));
+      }
+
+      const { data: jRows, error: jErr } = await supabase
+        .from('sustainability_journals')
+        .select('student_id, updated_at');
+      if (jErr) throw jErr;
+
+      const latestByStudent = new Map<number, string>();
+      for (const row of jRows || []) {
+        const sid = Number(row.student_id);
+        if (allowedUserIds && !allowedUserIds.has(sid)) continue;
+        const prev = latestByStudent.get(sid);
+        if (!prev || String(row.updated_at) > prev) {
+          latestByStudent.set(sid, String(row.updated_at));
         }
-      })
-      .catch(() => {
-        setError('Masalah koneksi jaringan saat memuat data jurnal.');
-      })
-      .finally(() => {
-        setIsLoadingJournal(false);
-      });
+      }
+
+      const studentIds = Array.from(latestByStudent.keys());
+      if (studentIds.length === 0) {
+        setJournalStudents([]);
+        return;
+      }
+
+      const { data: usersData, error: usrErr } = await supabase
+        .from('users')
+        .select('id, full_name, email, role')
+        .in('id', studentIds)
+        .eq('role', 'student');
+      if (usrErr) throw usrErr;
+
+      const mapped = (usersData || [])
+        .map((u: any) => ({
+          id: Number(u.id),
+          name: u.full_name,
+          email: u.email,
+          last_updated: latestByStudent.get(Number(u.id)) || ''
+        }))
+        .sort((a, b) => b.last_updated.localeCompare(a.last_updated));
+
+      setJournalStudents(mapped);
+    } catch (err: any) {
+      setError(err?.message || 'Gagal memuat data jurnal murid.');
+    } finally {
+      setIsLoadingJournal(false);
+    }
   };
 
-  const handleOpenStudentJournal = (student: any) => {
+  const handleOpenStudentJournal = async (student: any) => {
     setSelectedJournalStudent(student);
     setIsLoadingJournalRows(true);
-    fetch(`${API_BASE}/sustainability-journal.php?student_id=${student.id}`, { credentials: 'include' })
-      .then(res => res.json())
-      .then(data => {
-        if (data.success && data.journal) {
-          setSelectedJournalRows(data.journal);
-        } else {
-          alert(data.message || 'Gagal memuat jurnal murid.');
-        }
-      })
-      .catch(() => {
-        alert('Masalah koneksi jaringan saat memuat data jurnal.');
-      })
-      .finally(() => {
-        setIsLoadingJournalRows(false);
+    try {
+      const { data, error } = await supabase
+        .from('sustainability_journals')
+        .select('*')
+        .eq('student_id', student.id)
+        .order('row_index', { ascending: true });
+
+      if (error) {
+        alert(error.message || 'Gagal memuat jurnal murid.');
+        return;
+      }
+
+      const byIdx = new Map<number, any>();
+      for (const r of data || []) {
+        byIdx.set(Number(r.row_index), r);
+      }
+      const standardized: JournalRow[] = Array.from({ length: 12 }, (_, i) => {
+        const found = byIdx.get(i);
+        return {
+          row_index: i,
+          tanggal: found?.tanggal ?? '',
+          warna: found?.warna ?? '',
+          aroma: found?.aroma ?? '',
+          gas: found?.gas ?? '',
+          alasan: found?.alasan ?? '',
+          solusi: found?.solusi ?? ''
+        };
       });
+      setSelectedJournalRows(standardized);
+    } catch (err: any) {
+      alert(err?.message || 'Gagal memuat data jurnal murid.');
+    } finally {
+      setIsLoadingJournalRows(false);
+    }
   };
-  const fetchMeetings = () => {
+
+  const fetchMeetings = async () => {
     setIsLoadingMeetings(true);
     if (effectiveRoomId > 0) {
       roomService.getRoomMeetings(effectiveRoomId)
@@ -154,47 +215,94 @@ export default function AdminEcolabView({ roomId }: AdminEcolabViewProps = {}) {
         .finally(() => setIsLoadingMeetings(false));
       return;
     }
-    fetch(`${API_BASE}/ecolab.php`, { credentials: 'include' })
-      .then(res => res.json())
-      .then(data => {
-        if (data.success && data.meetings) {
-          // Sort meetings by number to ensure LKM 1, 2, 3, 4 ordering
-          const sorted = [...data.meetings].sort((a, b) => a.number - b.number);
-          setMeetings(sorted);
-        } else {
-          setError(data.message || 'Gagal memuat materi LKM.');
-        }
-      })
-      .catch(() => {
-        setError('Masalah koneksi jaringan saat memuat materi LKM.');
-      })
-      .finally(() => {
-        setIsLoadingMeetings(false);
-      });
+    try {
+      const { data, error } = await supabase
+        .from('ecolab_meetings')
+        .select('*')
+        .order('number', { ascending: true });
+      if (error) {
+        setError(error.message || 'Gagal memuat materi LKM.');
+      } else {
+        setMeetings((data || []) as Meeting[]);
+      }
+    } catch {
+      setError('Gagal memuat materi LKM.');
+    } finally {
+      setIsLoadingMeetings(false);
+    }
   };
 
-  const fetchSubmissions = (rId: number = effectiveRoomId) => {
+  const fetchSubmissions = async (rId: number = effectiveRoomId) => {
     setIsLoadingSubmissions(true);
     setError(null);
-    const url = rId > 0
-      ? `${API_BASE}/ecolab.php?action=get_submissions&room_id=${rId}`
-      : `${API_BASE}/ecolab.php?action=get_submissions`;
-    fetch(url, { credentials: 'include' })
-      .then(async res => {
-        const data = await res.json();
-        if (res.ok && data.success && data.submissions) {
-          setSubmissions(data.submissions);
-        } else {
-          setError(data.message || `Error ${res.status}: Gagal memuat data pengumpulan.`);
+    try {
+      let query = supabase
+        .from('student_submissions')
+        .select('*')
+        .order('submitted_at', { ascending: false });
+
+      if (rId > 0) {
+        query = query.eq('room_id', rId);
+      }
+
+      const { data: subRows, error: subErr } = await query;
+      if (subErr) throw subErr;
+
+      const list = subRows || [];
+      const studentIds = Array.from(new Set(list.map((s: any) => Number(s.student_id)).filter(Boolean)));
+      const userMap = new Map<number, { full_name: string; email: string }>();
+
+      if (studentIds.length > 0) {
+        const { data: usersData } = await supabase
+          .from('users')
+          .select('id, full_name, email')
+          .in('id', studentIds);
+        for (const u of usersData || []) {
+          userMap.set(Number(u.id), { full_name: u.full_name, email: u.email });
         }
-      })
-      .catch(err => {
-        console.error('Error fetching submissions:', err);
-        setError('Masalah koneksi jaringan saat memuat data pengumpulan.');
-      })
-      .finally(() => {
-        setIsLoadingSubmissions(false);
+      }
+
+      const titleMap = new Map<string, string>();
+      if (rId > 0) {
+        const { data: rmRows } = await supabase
+          .from('room_meetings')
+          .select('meeting_code, title')
+          .eq('room_id', rId);
+        for (const m of rmRows || []) {
+          if (m.meeting_code) titleMap.set(String(m.meeting_code), m.title);
+        }
+      } else {
+        const { data: emRows } = await supabase
+          .from('ecolab_meetings')
+          .select('id, title');
+        for (const m of emRows || []) {
+          titleMap.set(String(m.id), m.title);
+        }
+      }
+
+      const mapped: StudentSubmission[] = list.map((s: any) => {
+        const u = userMap.get(Number(s.student_id));
+        return {
+          id: Number(s.id),
+          meeting_id: String(s.meeting_id),
+          meeting_title: titleMap.get(String(s.meeting_id)) || null,
+          filename: s.filename,
+          original_name: s.original_name,
+          storage_path: s.storage_path || null,
+          status: s.status || 'pending',
+          submitted_at: s.submitted_at,
+          student_name: u?.full_name || `Murid #${s.student_id}`,
+          student_email: u?.email || '',
+          grade: s.grade !== null && s.grade !== undefined ? Number(s.grade) : null
+        };
       });
+      setSubmissions(mapped);
+    } catch (err: any) {
+      console.error('Error fetching submissions:', err);
+      setError(err?.message || 'Gagal memuat data pengumpulan.');
+    } finally {
+      setIsLoadingSubmissions(false);
+    }
   };
 
   useEffect(() => {
@@ -453,25 +561,41 @@ export default function AdminEcolabView({ roomId }: AdminEcolabViewProps = {}) {
                             <ClipboardList className="w-3.5 h-3.5 text-emerald-600" />
                             <span>Nilai</span>
                           </button>
-                          <a
-                            href={`/uploads/submissions/${sub.filename}`}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-bold flex items-center gap-1 transition-colors cursor-pointer"
-                          >
-                            <Eye className="w-3.5 h-3.5 text-slate-500" />
-                            <span>Baca</span>
-                          </a>
-                          <a
-                            href={`/uploads/submissions/${sub.filename}`}
-                            download={sub.original_name}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="px-3 py-1.5 bg-cyan-50 hover:bg-cyan-100 text-cyan-700 rounded-xl font-bold flex items-center gap-1 transition-colors cursor-pointer border border-cyan-100"
-                          >
-                            <Download className="w-3.5 h-3.5 text-cyan-600" />
-                            <span>Download</span>
-                          </a>
+                          {sub.storage_path ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void openOrDownloadDocument(sub.storage_path).catch((err: any) =>
+                                    alert(err?.message || 'Gagal membuka berkas.')
+                                  );
+                                }}
+                                className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-bold flex items-center gap-1 transition-colors cursor-pointer"
+                              >
+                                <Eye className="w-3.5 h-3.5 text-slate-500" />
+                                <span>Baca</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void openOrDownloadDocument(sub.storage_path, sub.original_name).catch((err: any) =>
+                                    alert(err?.message || 'Gagal mengunduh berkas.')
+                                  );
+                                }}
+                                className="px-3 py-1.5 bg-cyan-50 hover:bg-cyan-100 text-cyan-700 rounded-xl font-bold flex items-center gap-1 transition-colors cursor-pointer border border-cyan-100"
+                              >
+                                <Download className="w-3.5 h-3.5 text-cyan-600" />
+                                <span>Download</span>
+                              </button>
+                            </>
+                          ) : (
+                            <span
+                              title="Berkas lama ini diunggah sebelum migrasi cloud"
+                              className="px-3 py-1.5 bg-amber-50 text-amber-700 rounded-xl font-semibold text-[11px] flex items-center border border-amber-100"
+                            >
+                              Berkas lama
+                            </span>
+                          )}
                           <button
                             onClick={() => handleDeleteSubmission(sub)}
                             className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-xl font-bold flex items-center gap-1 transition-colors cursor-pointer border border-rose-100"

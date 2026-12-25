@@ -47,11 +47,15 @@ function AppContent() {
     user, 
     isAuthenticated, 
     isLoading, 
+    isPasswordRecovery,
     login, 
-    register
+    register,
+    completePasswordRecovery,
+    cancelPasswordRecovery,
   } = useAuth();
   
   const [authPage, setAuthPage] = useState<AuthPage>('login');
+  const [loginNotice, setLoginNotice] = useState<string>('');
 
   // ── Room State Machine ────────────────────────────────────────────
   // null = show RoomList, Room object = inside that room
@@ -107,28 +111,66 @@ function AppContent() {
     );
   }
 
-  // ── 2. Auth pages if not logged in ───────────────────────────────
-  if (!isAuthenticated) {
+  // ── 2. Auth pages if not logged in (or completing password recovery) ─
+  if (!isAuthenticated || isPasswordRecovery) {
     return (
       <AuthLayout>
-        {authPage === 'login' && (
-          <LoginPage 
-            onNavigate={setAuthPage} 
-            onLogin={login} 
+        {isPasswordRecovery ? (
+          <ForgotPasswordPage
+            initialStep="reset"
+            onNavigate={(page) => {
+              setLoginNotice('');
+              setAuthPage(page);
+            }}
+            onForgotPassword={async (email) => { await authService.forgotPassword(email); }}
+            onUpdatePassword={async (newPass) => {
+              const msg = await authService.updateRecoveredPassword(newPass);
+              setLoginNotice(msg);
+              completePasswordRecovery();
+              setAuthPage('login');
+            }}
+            onCancelRecovery={cancelPasswordRecovery}
           />
-        )}
-        {authPage === 'register' && (
-          <RegisterPage 
-            onNavigate={setAuthPage} 
-            onRegister={register} 
-          />
-        )}
-        {authPage === 'forgot-password' && (
-          <ForgotPasswordPage 
-            onNavigate={setAuthPage} 
-            onForgotPassword={async (email) => { await authService.forgotPassword(email); }} 
-            onResetPassword={async (email, otp, newPass) => { await authService.resetPassword(email, otp, newPass); }} 
-          />
+        ) : (
+          <>
+            {authPage === 'login' && (
+              <LoginPage 
+                onNavigate={(page) => {
+                  setLoginNotice('');
+                  setAuthPage(page);
+                }} 
+                onLogin={async (email, password) => {
+                  setLoginNotice('');
+                  await login(email, password);
+                }} 
+                notice={loginNotice}
+              />
+            )}
+            {authPage === 'register' && (
+              <RegisterPage 
+                onNavigate={(page) => {
+                  setLoginNotice('');
+                  setAuthPage(page);
+                }} 
+                onRegister={register} 
+              />
+            )}
+            {authPage === 'forgot-password' && (
+              <ForgotPasswordPage 
+                onNavigate={(page) => {
+                  setLoginNotice('');
+                  setAuthPage(page);
+                }} 
+                onForgotPassword={async (email) => { await authService.forgotPassword(email); }} 
+                onUpdatePassword={async (newPass) => {
+                  const msg = await authService.updateRecoveredPassword(newPass);
+                  setLoginNotice(msg);
+                  completePasswordRecovery();
+                  setAuthPage('login');
+                }} 
+              />
+            )}
+          </>
         )}
       </AuthLayout>
     );

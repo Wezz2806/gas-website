@@ -20,16 +20,7 @@ interface EcoContactViewProps {
   roomId: number;
 }
 
-const getAvatarUrl = (path: string | null) => {
-  if (!path) return '';
-  if (path.startsWith('http://') || path.startsWith('https://') || path.startsWith('blob:')) return path;
-  if (path.startsWith('./')) {
-    return path.substring(1); // e.g. './azza.jpg' -> '/azza.jpg'
-  }
-  const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api';
-  const BACKEND_URL = API_BASE.replace(/\/api$/, '') || '';
-  return `${BACKEND_URL}${path.startsWith('/') ? path : '/' + path}`;
-};
+import { getImageUrl as getAvatarUrl } from '../utils/imageUrl';
 
 export default function EcoContactView({ roomId }: EcoContactViewProps) {
   const [contacts, setContacts] = useState<RoomContact[]>([]);

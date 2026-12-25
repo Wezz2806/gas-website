@@ -1,23 +1,30 @@
-// src/services/videoService.ts
-import { getAuthToken, apiFetch } from './apiClient';
-
-// Development: Vite proxy mengarahkan /api → XAMPP lokal
-// Production:  VITE_API_BASE_URL diisi URL Railway
-const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api';
+import { supabase, requireAppUser } from '../lib/supabase';
+import { getCached, setCached, invalidateCache } from './cache';
+import {
+  uploadToCloudinary,
+  deleteFromCloudinary,
+  downloadRemoteMediaAsFile,
+} from './storageService';
 
 export interface VideoItem {
   id: number;
   student_id: number;
+  room_id?: number | null;
   student_name: string;
   title: string;
   category: string;
   duration: string;
   filename: string;
   original_name: string;
+  storage_url?: string | null;
+  storage_public_id?: string | null;
+  status: 'pending' | 'approved' | 'rejected';
+  reject_reason?: string | null;
   views: number;
   likes: number;
+  comments_count: number;
   submitted_at: string;
-  comments_count?: number;
+  approved_at?: string | null;
 }
 
 export interface VideoComment {
@@ -25,338 +32,318 @@ export interface VideoComment {
   video_id: number;
   student_id: number;
   author: string;
-  avatar_url: string | null;
+  avatar_url?: string | null;
   content: string;
   created_at: string;
 }
 
-/**
- * Helper internal untuk mem-parse respon fetch dengan aman (mencegah syntax error '<' jika server mengembalikan HTML).
- */
-async function parseResponseSafe(response: Response): Promise<any> {
-  let data: any;
-  const contentType = response.headers.get('content-type') || '';
-  if (contentType.includes('application/json')) {
-    try {
-      data = await response.json();
-    } catch {
-      data = { message: 'Format data JSON dari server tidak valid.' };
-    }
-  } else {
-    const text = await response.text();
-    data = { message: text || `Server mengembalikan status ${response.status}.` };
+const ALLOWED_VIDEO_EXTS = new Set(['mp4', 'mov', 'avi', 'mkv', 'webm']);
+const MAX_VIDEO_BYTES = 50 * 1024 * 1024;
+const VIDEOS_CACHE_TTL_MS = 60_000;
+const VIDEO_COMMENTS_CACHE_TTL_MS = 30_000;
+
+function validateVideoFile(file: File): string {
+  const ext = file.name.split('.').pop()?.toLowerCase() || '';
+  if (!ALLOWED_VIDEO_EXTS.has(ext)) {
+    throw new Error(`Format video "${ext}" tidak didukung. Gunakan MP4, MOV, AVI, WEBM, atau MKV.`);
   }
-  return data;
+  if (file.size > MAX_VIDEO_BYTES) {
+    throw new Error('Ukuran file video melebihi batas maksimal 50 MB.');
+  }
+  return ext;
+}
+
+function sanitizeDuration(duration?: string): string {
+  const trimmed = (duration || '').trim();
+  if (!trimmed || trimmed === 'Calculating...') return '00:00';
+  return trimmed.slice(0, 10);
 }
 
 export const videoService = {
   async getVideos(roomId?: number): Promise<VideoItem[]> {
-    const url = roomId ? `${API_BASE}/get-videos.php?room_id=${roomId}` : `${API_BASE}/get-videos.php`;
-    const response = await apiFetch(url, {
-      method: 'GET',
+    const cacheKey = `videos:room:${roomId && roomId > 0 ? roomId : 'all'}`;
+    const cached = getCached<VideoItem[]>(cacheKey);
+    if (cached) return cached;
+
+    const { data, error } = await supabase.rpc('get_videos_with_authors', {
+      p_room_id: roomId && roomId > 0 ? roomId : null,
     });
-    const data = await parseResponseSafe(response);
-    if (!response.ok || !data.success) {
-      throw new Error(data.message || 'Gagal mengambil daftar video dari server.');
+    if (error) {
+      throw new Error(error.message || 'Gagal mengambil daftar video');
     }
-    return data.videos || [];
+    const mapped = ((data || []) as any[]).map((v) => ({
+      ...v,
+      id: Number(v.id),
+      student_id: Number(v.student_id),
+      room_id: v.room_id !== null && v.room_id !== undefined ? Number(v.room_id) : null,
+      views: Number(v.views) || 0,
+      likes: Number(v.likes) || 0,
+      comments_count: Number(v.comments_count) || 0,
+    })) as VideoItem[];
+    setCached(cacheKey, mapped, VIDEOS_CACHE_TTL_MS);
+    return mapped;
   },
 
-  /**
-   * Mengunggah karya video murid dengan tracking progres real-time.
-   */
-  uploadVideo(
-    title: string, 
-    category: string, 
-    duration: string, 
-    file: File, 
+  async uploadVideo(
+    title: string,
+    category: string,
+    duration: string,
+    file: File,
     roomId?: number,
     onProgress?: (percent: number) => void
   ): Promise<VideoItem> {
-    return new Promise((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      const formData = new FormData();
-      formData.append('title', title);
-      formData.append('category', category || 'Umum');
-      formData.append('duration', duration || '00:00');
-      formData.append('video_file', file);
-      if (roomId) {
-        formData.append('room_id', String(roomId));
-      }
+    const appUser = await requireAppUser();
+    const ext = validateVideoFile(file);
 
-      xhr.open('POST', `${API_BASE}/upload-video.php`, true);
-      xhr.withCredentials = true;
-      xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
+    const uploaded = await uploadToCloudinary('video', file, onProgress);
+    const filename = `video_${appUser.id}_${Date.now()}.${ext}`;
+    const nowIso = new Date().toISOString();
 
-      const token = getAuthToken();
-      if (token) {
-        xhr.setRequestHeader('Authorization', `Bearer ${token}`);
-        xhr.setRequestHeader('X-Session-Token', token);
-      }
+    const { data, error } = await supabase
+      .from('eco_creation_videos')
+      .insert({
+        student_id: appUser.id,
+        room_id: roomId && roomId > 0 ? roomId : null,
+        title: title.trim().slice(0, 300),
+        category: (category || 'Umum').trim().slice(0, 100),
+        duration: sanitizeDuration(duration),
+        filename,
+        original_name: file.name,
+        storage_url: uploaded.secureUrl,
+        storage_public_id: uploaded.publicId,
+        status: 'approved',
+        approved_at: nowIso,
+      })
+      .select('*')
+      .single();
 
-      if (xhr.upload && onProgress) {
-        xhr.upload.onprogress = (e) => {
-          if (e.lengthComputable && e.total > 0) {
-            const percent = Math.min(99, Math.round((e.loaded / e.total) * 100));
-            onProgress(percent);
-          }
-        };
-      }
+    if (error || !data) {
+      void deleteFromCloudinary(uploaded.publicId, 'video');
+      throw new Error(error?.message || 'Gagal menyimpan data video.');
+    }
 
-      xhr.onload = () => {
-        let data: any;
-        const contentType = xhr.getResponseHeader('content-type') || '';
-        if (contentType.includes('application/json')) {
-          try {
-            data = JSON.parse(xhr.responseText);
-          } catch {
-            data = { message: xhr.responseText || 'Format respon server tidak valid.' };
-          }
-        } else {
-          data = { message: xhr.responseText || `Server mengembalikan respon error status ${xhr.status}.` };
-        }
+    invalidateCache('videos:');
 
-        if (xhr.status >= 200 && xhr.status < 300 && data.success) {
-          if (onProgress) onProgress(100);
-          resolve(data.video);
-        } else {
-          let errorMsg = data.message || 'Gagal mengunggah video ke server.';
-          if (xhr.status === 413) {
-            errorMsg = data.message || 'Ukuran berkas video melebihi batas maksimal server (50MB). Silakan kompresi video Anda.';
-          } else if (xhr.status === 401) {
-            errorMsg = data.message || 'Sesi login telah berakhir. Silakan login kembali.';
-          } else if (xhr.status === 503) {
-            errorMsg = 'Koneksi database/server backend sedang offline. Silakan coba sesaat lagi.';
-          }
-          reject(new Error(errorMsg));
-        }
-      };
-
-      xhr.onerror = () => {
-        reject(new Error('Koneksi jaringan terputus saat mengunggah video. Pastikan internet stabil dan server backend aktif.'));
-      };
-
-      xhr.ontimeout = () => {
-        reject(new Error('Waktu unggah habis (timeout). File video terlalu besar atau koneksi internet lambat.'));
-      };
-
-      xhr.timeout = 300000; // 5 menit
-      xhr.send(formData);
-    });
+    return {
+      ...(data as any),
+      id: Number(data.id),
+      student_id: Number(data.student_id),
+      student_name: appUser.full_name,
+      comments_count: 0,
+      views: Number(data.views) || 0,
+      likes: Number(data.likes) || 0,
+    } as VideoItem;
   },
 
-  async likeVideo(videoId: number): Promise<boolean> {
-    const response = await apiFetch(`${API_BASE}/like-video.php`, {
-      method: 'POST',
-      body: JSON.stringify({ video_id: videoId }),
-      headers: {
-        'Content-Type': 'application/json',
-      }
-    });
-    const data = await parseResponseSafe(response);
-    return response.ok && Boolean(data.success);
-  },
-
-  async trackView(videoId: number): Promise<boolean> {
-    const response = await apiFetch(`${API_BASE}/view-video.php`, {
-      method: 'POST',
-      body: JSON.stringify({ video_id: videoId }),
-      headers: {
-        'Content-Type': 'application/json',
-      }
-    });
-    const data = await parseResponseSafe(response);
-    return response.ok && Boolean(data.success);
-  },
-
-  /**
-   * Mengedit video murid (judul/durasi dan opsi file video baru).
-   */
   async editVideo(
-    videoId: number, 
-    title: string, 
-    category: string, 
-    duration?: string, 
-    file?: File,
+    videoId: number,
+    title: string,
+    category: string,
+    duration?: string,
+    newFile?: File,
     onProgress?: (percent: number) => void
   ): Promise<VideoItem> {
-    if (file) {
-      // Jika menyertakan file baru, gunakan XMLHttpRequest agar ada tracking progres
-      return new Promise((resolve, reject) => {
-        const xhr = new XMLHttpRequest();
-        const formData = new FormData();
-        formData.append('video_id', videoId.toString());
-        formData.append('title', title);
-        formData.append('category', category || 'Umum');
-        if (duration) formData.append('duration', duration);
-        formData.append('video_file', file);
+    const appUser = await requireAppUser();
 
-        xhr.open('POST', `${API_BASE}/edit-video.php`, true);
-        xhr.withCredentials = true;
-        xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
+    const { data: existing, error: fetchErr } = await supabase
+      .from('eco_creation_videos')
+      .select('*')
+      .eq('id', videoId)
+      .single();
 
-        const token = getAuthToken();
-        if (token) {
-          xhr.setRequestHeader('Authorization', `Bearer ${token}`);
-          xhr.setRequestHeader('X-Session-Token', token);
-        }
-
-        if (xhr.upload && onProgress) {
-          xhr.upload.onprogress = (e) => {
-            if (e.lengthComputable && e.total > 0) {
-              const percent = Math.min(99, Math.round((e.loaded / e.total) * 100));
-              onProgress(percent);
-            }
-          };
-        }
-
-        xhr.onload = () => {
-          let data: any;
-          const contentType = xhr.getResponseHeader('content-type') || '';
-          if (contentType.includes('application/json')) {
-            try {
-              data = JSON.parse(xhr.responseText);
-            } catch {
-              data = { message: xhr.responseText || 'Format respon server tidak valid.' };
-            }
-          } else {
-            data = { message: xhr.responseText || `Server mengembalikan status ${xhr.status}.` };
-          }
-
-          if (xhr.status >= 200 && xhr.status < 300 && data.success) {
-            if (onProgress) onProgress(100);
-            resolve(data.video);
-          } else {
-            reject(new Error(data.message || 'Gagal mengubah video.'));
-          }
-        };
-
-        xhr.onerror = () => {
-          reject(new Error('Koneksi jaringan terputus saat mengunggah video baru.'));
-        };
-
-        xhr.timeout = 300000;
-        xhr.send(formData);
-      });
+    if (fetchErr || !existing) {
+      throw new Error('Video tidak ditemukan.');
     }
 
-    // Jika tanpa file baru, gunakan apiFetch standar
-    const formData = new FormData();
-    formData.append('video_id', videoId.toString());
-    formData.append('title', title);
-    formData.append('category', category || 'Umum');
-    if (duration) formData.append('duration', duration);
+    const updates: Record<string, unknown> = {
+      title: title.trim().slice(0, 300),
+      category: (category || 'Umum').trim().slice(0, 100),
+    };
 
-    const response = await apiFetch(`${API_BASE}/edit-video.php`, {
-      method: 'POST',
-      body: formData,
-    });
-    const data = await parseResponseSafe(response);
-    if (!response.ok || !data.success) {
-      throw new Error(data.message || 'Gagal mengubah video');
+    let oldPublicIdToDelete: string | null = null;
+    let newPublicIdUploaded: string | null = null;
+
+    if (newFile) {
+      const ext = validateVideoFile(newFile);
+      const uploaded = await uploadToCloudinary('video', newFile, onProgress);
+      newPublicIdUploaded = uploaded.publicId;
+      oldPublicIdToDelete = existing.storage_public_id || null;
+
+      updates.filename = `video_${appUser.id}_${Date.now()}.${ext}`;
+      updates.original_name = newFile.name;
+      updates.storage_url = uploaded.secureUrl;
+      updates.storage_public_id = uploaded.publicId;
+      updates.duration = sanitizeDuration(duration);
+    } else if (duration) {
+      updates.duration = sanitizeDuration(duration);
     }
-    return data.video;
-  },
 
-  async deleteVideo(videoId: number): Promise<boolean> {
-    const response = await apiFetch(`${API_BASE}/delete-video.php`, {
-      method: 'POST',
-      body: JSON.stringify({ video_id: videoId }),
-      headers: {
-        'Content-Type': 'application/json',
+    const { data: updated, error: updErr } = await supabase
+      .from('eco_creation_videos')
+      .update(updates)
+      .eq('id', videoId)
+      .select('*')
+      .single();
+
+    if (updErr || !updated) {
+      if (newPublicIdUploaded) {
+        void deleteFromCloudinary(newPublicIdUploaded, 'video');
       }
-    });
-    const data = await parseResponseSafe(response);
-    if (!response.ok || !data.success) {
-      throw new Error(data.message || 'Gagal menghapus video');
+      throw new Error(updErr?.message || 'Gagal memperbarui video');
     }
-    return true;
+
+    if (oldPublicIdToDelete) {
+      void deleteFromCloudinary(oldPublicIdToDelete, 'video');
+    }
+
+    invalidateCache('videos:');
+
+    return {
+      ...(updated as any),
+      id: Number(updated.id),
+      student_id: Number(updated.student_id),
+      student_name: appUser.full_name,
+      comments_count: 0,
+      views: Number(updated.views) || 0,
+      likes: Number(updated.likes) || 0,
+    } as VideoItem;
   },
 
-  /**
-   * Mengunduh berkas video karya murid (khusus Guru/Admin) dengan token sesi aman.
-   */
-  async downloadVideo(video: VideoItem): Promise<void> {
-    const response = await apiFetch(`${API_BASE}/download-video.php?video_id=${video.id}`, {
-      method: 'GET',
-    });
+  async deleteVideo(videoId: number): Promise<void> {
+    const { data: existing, error: selErr } = await supabase
+      .from('eco_creation_videos')
+      .select('id, storage_public_id')
+      .eq('id', videoId)
+      .maybeSingle();
 
-    if (!response.ok) {
-      const errData = await parseResponseSafe(response);
-      throw new Error(errData.message || 'Gagal mengunduh video dari server.');
+    if (selErr) {
+      throw new Error(selErr.message || 'Gagal memeriksa video.');
+    }
+    if (!existing) {
+      throw new Error('Video tidak ditemukan.');
     }
 
-    const blob = await response.blob();
-    const ext = (video.filename?.split('.').pop() || video.original_name?.split('.').pop() || 'mp4').toLowerCase();
-    const rawBase = video.title
-      ? (video.student_name ? `${video.title} - ${video.student_name}` : video.title)
-      : (video.original_name?.replace(/\.[^.]+$/, '') || `video_${video.id}`);
-    const safeBase = rawBase.replace(/[\\/:*?"<>|]+/g, '-').trim() || `video_${video.id}`;
-    const downloadFilename = `${safeBase}.${ext}`;
+    if (existing.storage_public_id) {
+      await deleteFromCloudinary(existing.storage_public_id, 'video');
+    }
 
-    const blobUrl = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = blobUrl;
-    link.download = downloadFilename;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    setTimeout(() => URL.revokeObjectURL(blobUrl), 1500);
+    await supabase.from('eco_creation_video_comments').delete().eq('video_id', videoId);
+
+    const { error: delErr } = await supabase
+      .from('eco_creation_videos')
+      .delete()
+      .eq('id', videoId);
+
+    if (delErr) {
+      throw new Error(delErr.message || 'Gagal menghapus video');
+    }
+    invalidateCache('videos:');
+    invalidateCache(`video_comments:${videoId}`);
+  },
+
+  async downloadVideo(video: VideoItem): Promise<void> {
+    if (!video.storage_url) {
+      throw new Error('File video lama ini tidak tersimpan di cloud dan belum tersedia untuk diunduh.');
+    }
+    const baseTitle = (video.original_name || video.title || `video_${video.id}`)
+      .replace(/[^a-zA-Z0-9._-\s]/g, '_')
+      .trim();
+    const filename = baseTitle.includes('.') ? baseTitle : `${baseTitle}.mp4`;
+    await downloadRemoteMediaAsFile(video.storage_url, filename);
+  },
+
+  async likeVideo(videoId: number): Promise<number> {
+    const { data, error } = await supabase.rpc('like_video', { p_video_id: videoId });
+    if (error) {
+      throw new Error(error.message || 'Gagal menyukai video');
+    }
+    invalidateCache('videos:');
+    return Number(data) || 0;
+  },
+
+  async trackView(videoId: number): Promise<number> {
+    const { data, error } = await supabase.rpc('increment_video_view', { p_video_id: videoId });
+    if (error) {
+      throw new Error(error.message || 'Gagal mencatat penayangan');
+    }
+    invalidateCache('videos:');
+    return Number(data) || 0;
   },
 
   async getVideoComments(videoId: number): Promise<VideoComment[]> {
-    const response = await apiFetch(`${API_BASE}/get-video-comments.php?video_id=${videoId}`, {
-      method: 'GET',
+    const cacheKey = `video_comments:${videoId}`;
+    const cached = getCached<VideoComment[]>(cacheKey);
+    if (cached) return cached;
+
+    const { data, error } = await supabase.rpc('get_video_comments_with_authors', {
+      p_video_id: videoId,
     });
-    const data = await parseResponseSafe(response);
-    if (!response.ok) {
-      throw new Error(data.message || 'Gagal mengambil komentar video.');
+    if (error) {
+      throw new Error(error.message || 'Gagal mengambil komentar');
     }
-    return data.comments || [];
+    const list = (data || []) as VideoComment[];
+    setCached(cacheKey, list, VIDEO_COMMENTS_CACHE_TTL_MS);
+    return list;
   },
 
   async addVideoComment(videoId: number, content: string): Promise<VideoComment> {
-    const response = await apiFetch(`${API_BASE}/add-video-comment.php`, {
-      method: 'POST',
-      body: JSON.stringify({ video_id: videoId, content }),
-      headers: {
-        'Content-Type': 'application/json',
-      }
-    });
-    const data = await parseResponseSafe(response);
-    if (!response.ok || !data.success) {
-      throw new Error(data.message || 'Gagal menambahkan komentar.');
+    const clean = content.trim();
+    if (!clean) {
+      throw new Error('Komentar tidak boleh kosong.');
     }
-    return data.comment;
+    const appUser = await requireAppUser();
+
+    const { data, error } = await supabase
+      .from('eco_creation_video_comments')
+      .insert({
+        video_id: videoId,
+        student_id: appUser.id,
+        content: clean,
+      })
+      .select('id, video_id, student_id, content, created_at')
+      .single();
+
+    if (error || !data) {
+      throw new Error(error?.message || 'Gagal mengirim komentar');
+    }
+
+    invalidateCache('videos:');
+    invalidateCache(`video_comments:${videoId}`);
+
+    return {
+      ...(data as any),
+      author: appUser.full_name,
+      avatar_url: appUser.avatar_url || null,
+    } as VideoComment;
   },
 
-  async editVideoComment(commentId: number, content: string): Promise<boolean> {
-    const response = await apiFetch(`${API_BASE}/edit-video-comment.php`, {
-      method: 'POST',
-      body: JSON.stringify({ comment_id: commentId, content }),
-      headers: {
-        'Content-Type': 'application/json',
-      }
-    });
-    const data = await parseResponseSafe(response);
-    if (!response.ok || !data.success) {
-      throw new Error(data.message || 'Gagal mengubah komentar.');
+  async editVideoComment(commentId: number, content: string): Promise<void> {
+    const clean = content.trim();
+    if (!clean) {
+      throw new Error('Komentar tidak boleh kosong.');
     }
-    return true;
+    const { error } = await supabase
+      .from('eco_creation_video_comments')
+      .update({ content: clean })
+      .eq('id', commentId);
+
+    if (error) {
+      throw new Error(error.message || 'Gagal memperbarui komentar');
+    }
+    invalidateCache('videos:');
+    invalidateCache('video_comments:');
   },
 
-  async deleteVideoComment(commentId: number): Promise<boolean> {
-    const response = await apiFetch(`${API_BASE}/delete-video-comment.php`, {
-      method: 'POST',
-      body: JSON.stringify({ comment_id: commentId }),
-      headers: {
-        'Content-Type': 'application/json',
-      }
-    });
-    const data = await parseResponseSafe(response);
-    if (!response.ok || !data.success) {
-      throw new Error(data.message || 'Gagal menghapus komentar.');
+  async deleteVideoComment(commentId: number): Promise<void> {
+    const { error } = await supabase
+      .from('eco_creation_video_comments')
+      .delete()
+      .eq('id', commentId);
+
+    if (error) {
+      throw new Error(error.message || 'Gagal menghapus komentar');
     }
-    return true;
-  }
+    invalidateCache('videos:');
+    invalidateCache('video_comments:');
+  },
 };

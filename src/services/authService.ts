@@ -1,170 +1,227 @@
 import { User } from '../types';
-import { setAuthToken, removeAuthToken } from './apiClient';
+import { supabase, fetchCurrentAppUser, requireAppUser } from '../lib/supabase';
+import { uploadToCloudinary, deleteFromCloudinary } from './storageService';
+import { invalidateCache } from './cache';
 
-// Development: Vite proxy mengarahkan /api → XAMPP lokal
-// Production:  VITE_API_BASE_URL diisi URL Railway (misal: https://gas-website.up.railway.app/api)
-const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api';
+const APP_USER_SELECT =
+  'id, full_name, email, role, avatar_url, auth_provider, last_login, created_at, eco_points, streak';
 
-/**
- * Helper untuk melakukan HTTP request dengan penanganan error terstandar.
- */
-async function apiRequest<T>(url: string, options: RequestInit = {}): Promise<T> {
-  const defaultHeaders = {
-    'Content-Type': 'application/json',
-    'X-Requested-With': 'XMLHttpRequest'
-  };
-
-  const config: RequestInit = {
-    ...options,
-    headers: {
-      ...defaultHeaders,
-      ...options.headers,
-    },
-    // PENTING: credentials 'include' memastikan session cookie PHP dikirim/diterima dengan benar
-    credentials: 'include',
-  };
-
-  try {
-    const response = await fetch(url, config);
-    
-    // Parse response body sebagai JSON jika memungkinkan
-    let data: any;
-    const contentType = response.headers.get('content-type');
-    if (contentType && contentType.includes('application/json')) {
-      data = await response.json();
-    } else {
-      const text = await response.text();
-      data = { message: text || 'Terjadi kesalahan pada respon server.' };
-    }
-
-    if (!response.ok) {
-      if (response.status === 500 && (!data.message || data.message === 'Terjadi kesalahan pada respon server.')) {
-        throw new Error('Server backend tidak dapat dihubungi. Pastikan URL backend di file .env.local sudah diisi dengan benar dan aktif.');
-      }
-      throw new Error(data.message || `Request gagal dengan status ${response.status}`);
-    }
-
-    return data as T;
-  } catch (error: any) {
-    console.error(`API Error pada ${url}:`, error);
-    throw new Error(error.message || 'Koneksi ke server gagal. Harap periksa jaringan Anda.');
+function mapAuthErrorMessage(message: string): string {
+  const lower = message.toLowerCase();
+  if (lower.includes('invalid login credentials')) {
+    return 'Email atau kata sandi salah.';
   }
+  if (lower.includes('email not confirmed')) {
+    return 'Email belum dikonfirmasi. Silakan cek kotak masuk Anda.';
+  }
+  if (lower.includes('user already registered') || lower.includes('already been registered')) {
+    return 'Email sudah terdaftar. Silakan masuk atau gunakan email lain.';
+  }
+  if (lower.includes('password should be at least')) {
+    return 'Kata sandi harus terdiri dari minimal 6 karakter.';
+  }
+  if (lower.includes('token has expired') || lower.includes('invalid otp') || lower.includes('otp')) {
+    return 'Kode OTP tidak valid atau sudah kedaluwarsa.';
+  }
+  if (lower.includes('rate limit') || lower.includes('security purposes')) {
+    return 'Terlalu banyak percobaan. Silakan tunggu sebentar sebelum mencoba lagi.';
+  }
+  return message;
 }
 
 export const authService = {
-  /**
-   * Pendaftaran akun baru (Lokal).
-   */
-  async register(fullName: string, email: string, password: string, role: 'student' | 'admin'): Promise<{ success: boolean; message: string }> {
-    return apiRequest<{ success: boolean; message: string }>(`${API_BASE}/register.php`, {
-      method: 'POST',
-      body: JSON.stringify({ full_name: fullName, email, password, role }),
-    });
+  async checkSession(): Promise<User | null> {
+    return fetchCurrentAppUser();
   },
 
-  /**
-   * Masuk menggunakan email & sandi (Lokal).
-   */
-  async login(email: string, password: string): Promise<{ success: boolean; message: string; user: User; token?: string }> {
-    const data = await apiRequest<{ success: boolean; message: string; user: User; token?: string }>(`${API_BASE}/login.php`, {
-      method: 'POST',
-      body: JSON.stringify({ email, password }),
+  async login(email: string, password: string): Promise<{ user: User }> {
+    invalidateCache('');
+    const cleanEmail = email.trim().toLowerCase();
+    const { data, error } = await supabase.auth.signInWithPassword({
+      email: cleanEmail,
+      password,
     });
-    if (data.token) {
-      setAuthToken(data.token);
+
+    if (error || !data.user) {
+      throw new Error(mapAuthErrorMessage(error?.message || 'Gagal masuk.'));
     }
-    return data;
+
+    const appUser = await requireAppUser();
+
+    // Best-effort update last_login timestamp
+    void supabase
+      .from('users')
+      .update({ last_login: new Date().toISOString() })
+      .eq('id', appUser.id);
+
+    return { user: appUser };
   },
 
-  /**
-   * Memeriksa apakah terdapat sesi login aktif di server.
-   */
-  async checkSession(): Promise<{ success: boolean; user: User; token?: string }> {
-    try {
-      const data = await apiRequest<{ success: boolean; user: User; token?: string }>(`${API_BASE}/session.php`, {
-        method: 'GET',
-      });
-      if (data.token) {
-        setAuthToken(data.token);
+  async register(
+    fullName: string,
+    email: string,
+    password: string,
+    _role: 'student' | 'admin' = 'student'
+  ): Promise<void> {
+    const cleanEmail = email.trim().toLowerCase();
+    const cleanName = fullName.trim();
+
+    const { data, error } = await supabase.auth.signUp({
+      email: cleanEmail,
+      password,
+      options: {
+        data: {
+          full_name: cleanName,
+        },
+      },
+    });
+
+    if (error) {
+      throw new Error(mapAuthErrorMessage(error.message));
+    }
+
+    // Supabase returns empty identities when email already exists with signup enumeration protection
+    if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+      throw new Error('Email sudah terdaftar. Silakan masuk menggunakan akun Anda.');
+    }
+
+    // Preserve RegisterPage UX (auto-redirect to login page cleanly if session was immediately issued)
+    if (data.session) {
+      await supabase.auth.signOut();
+    }
+  },
+
+  async logout(): Promise<void> {
+    invalidateCache('');
+    const { error } = await supabase.auth.signOut();
+    if (error) {
+      throw new Error(error.message || 'Gagal keluar dari sesi.');
+    }
+  },
+
+  async forgotPassword(email: string): Promise<string> {
+    const cleanEmail = email.trim().toLowerCase();
+    const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
+      redirectTo: window.location.origin,
+    });
+    if (error) {
+      throw new Error(mapAuthErrorMessage(error.message));
+    }
+    return 'Tautan reset kata sandi telah dikirim ke email Anda.';
+  },
+
+  async updateRecoveredPassword(newPassword: string): Promise<string> {
+    const { error: updateError } = await supabase.auth.updateUser({
+      password: newPassword,
+    });
+
+    if (updateError) {
+      throw new Error(mapAuthErrorMessage(updateError.message));
+    }
+
+    invalidateCache('');
+    await supabase.auth.signOut();
+    return 'Kata sandi berhasil diperbarui. Silakan masuk kembali.';
+  },
+
+  async resetPassword(email: string, otp: string, newPassword: string): Promise<string> {
+    const cleanEmail = email.trim().toLowerCase();
+    const { error: verifyError } = await supabase.auth.verifyOtp({
+      email: cleanEmail,
+      token: otp.trim(),
+      type: 'recovery',
+    });
+
+    if (verifyError) {
+      throw new Error(mapAuthErrorMessage(verifyError.message));
+    }
+
+    const { error: updateError } = await supabase.auth.updateUser({
+      password: newPassword,
+    });
+
+    if (updateError) {
+      throw new Error(mapAuthErrorMessage(updateError.message));
+    }
+
+    await supabase.auth.signOut();
+    return 'Kata sandi berhasil diperbarui. Silakan masuk kembali.';
+  },
+
+  async updateProfile(formData: FormData): Promise<{ user: User }> {
+    const current = await requireAppUser();
+
+    const fullName = String(formData.get('full_name') || '').trim() || current.full_name;
+    const newEmail = String(formData.get('email') || '').trim().toLowerCase() || current.email;
+    const oldPassword = String(formData.get('old_password') || '');
+    const newPassword = String(formData.get('new_password') || '');
+    const avatarEntry = formData.get('avatar');
+    const avatarFile = avatarEntry instanceof File && avatarEntry.size > 0 ? avatarEntry : null;
+    const deleteAvatar = formData.get('delete_avatar') === '1';
+
+    if (newPassword) {
+      if (!oldPassword) {
+        throw new Error('Password lama wajib diisi untuk mengubah password.');
       }
-      return data;
-    } catch (err) {
-      removeAuthToken();
-      throw err;
-    }
-  },
-
-  /**
-   * Keluar dari sesi (Logout).
-   */
-  async logout(): Promise<{ success: boolean; message: string }> {
-    try {
-      return await apiRequest<{ success: boolean; message: string }>(`${API_BASE}/logout.php`, {
-        method: 'POST',
+      const { error: verifyErr } = await supabase.auth.signInWithPassword({
+        email: current.email,
+        password: oldPassword,
       });
-    } finally {
-      removeAuthToken();
+      if (verifyErr) {
+        throw new Error('Password lama yang Anda masukkan salah.');
+      }
+      const { error: passErr } = await supabase.auth.updateUser({ password: newPassword });
+      if (passErr) {
+        throw new Error(mapAuthErrorMessage(passErr.message));
+      }
     }
-  },
 
-  /**
-   * Meminta kode OTP lupa password.
-   */
-  async forgotPassword(email: string): Promise<{ success: boolean; message: string }> {
-    return apiRequest<{ success: boolean; message: string }>(`${API_BASE}/forgot-password.php`, {
-      method: 'POST',
-      body: JSON.stringify({ email }),
-    });
-  },
+    if (newEmail && newEmail !== current.email.toLowerCase()) {
+      const { error: emailErr } = await supabase.auth.updateUser({ email: newEmail });
+      if (emailErr) {
+        throw new Error(mapAuthErrorMessage(emailErr.message));
+      }
+    }
 
-  /**
-   * Mereset password dengan OTP verifikasi.
-   */
-  async resetPassword(email: string, otpCode: string, newPassword: string): Promise<{ success: boolean; message: string }> {
-    return apiRequest<{ success: boolean; message: string }>(`${API_BASE}/reset-password.php`, {
-      method: 'POST',
-      body: JSON.stringify({ email, otp_code: otpCode, new_password: newPassword }),
-    });
-  },
+    const updatePayload: Record<string, unknown> = {
+      full_name: fullName,
+      email: newEmail,
+    };
 
-  /**
-   * Memperbarui profil pengguna.
-   */
-  async updateProfile(formData: FormData): Promise<{ success: boolean; message: string; user: User; token?: string }> {
-    try {
-      const response = await fetch(`${API_BASE}/update-profile.php`, {
-        method: 'POST',
-        body: formData,
-        credentials: 'include',
-        headers: {
-          'X-Requested-With': 'XMLHttpRequest'
-        }
-      });
+    if (avatarFile || deleteAvatar) {
+      const { data: prevRow } = await supabase
+        .from('users')
+        .select('avatar_public_id')
+        .eq('id', current.id)
+        .maybeSingle();
 
-      let data: any;
-      const contentType = response.headers.get('content-type');
-      if (contentType && contentType.includes('application/json')) {
-        data = await response.json();
+      const oldPublicId = (prevRow as { avatar_public_id?: string | null } | null)?.avatar_public_id;
+
+      if (avatarFile) {
+        const uploaded = await uploadToCloudinary('avatar', avatarFile);
+        updatePayload.avatar_url = uploaded.secureUrl;
+        updatePayload.avatar_public_id = uploaded.publicId;
       } else {
-        const text = await response.text();
-        data = { message: text || 'Terjadi kesalahan pada respon server.' };
+        updatePayload.avatar_url = null;
+        updatePayload.avatar_public_id = null;
       }
 
-      if (!response.ok) {
-        if (response.status === 500 && (!data.message || data.message === 'Terjadi kesalahan pada respon server.')) {
-          throw new Error('Server backend tidak dapat dihubungi. Pastikan URL backend di file .env.local sudah diisi dengan benar dan aktif.');
-        }
-        throw new Error(data.message || `Request gagal dengan status ${response.status}`);
+      if (oldPublicId) {
+        void deleteFromCloudinary(oldPublicId, 'image');
       }
-
-      if (data.token) {
-        setAuthToken(data.token);
-      }
-
-      return data as { success: boolean; message: string; user: User; token?: string };
-    } catch (error: any) {
-      console.error(`API Error pada updateProfile:`, error);
-      throw new Error(error.message || 'Koneksi ke server gagal. Harap periksa jaringan Anda.');
     }
-  }
+
+    const { data: updatedUser, error: updErr } = await supabase
+      .from('users')
+      .update(updatePayload)
+      .eq('id', current.id)
+      .select(APP_USER_SELECT)
+      .single();
+
+    if (updErr || !updatedUser) {
+      throw new Error(updErr?.message || 'Gagal memperbarui profil.');
+    }
+
+    return { user: updatedUser as User };
+  },
 };

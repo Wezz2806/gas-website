@@ -205,6 +205,7 @@ export interface AssignmentSubmission {
   student_id: number;
   filename: string;
   original_name: string;
+  storage_path?: string | null;
   notes?: string | null;
   status: 'submitted' | 'graded';
   grade?: number | null;

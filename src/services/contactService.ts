@@ -1,9 +1,8 @@
-// src/services/contactService.ts
 import { RoomContact } from '../types';
 import { getCached, setCached, invalidateCache } from './cache';
+import { supabase } from '../lib/supabase';
 
-const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api';
-const CONTACTS_CACHE_TTL_MS = 60_000;
+const CONTACTS_CACHE_TTL_MS = 120_000;
 
 export const contactService = {
   async getRoomContacts(roomId: number): Promise<RoomContact[]> {
@@ -11,93 +10,132 @@ export const contactService = {
     const cached = getCached<RoomContact[]>(cacheKey);
     if (cached) return cached;
 
-    const res = await fetch(`${API_BASE}/room-contacts.php?room_id=${roomId}`, {
-      method: 'GET',
-      credentials: 'include',
-      headers: { 'X-Requested-With': 'XMLHttpRequest' }
-    });
-    const data = await res.json();
-    if (!res.ok || !data.success) {
-      throw new Error(data.message || 'Gagal memuat kontak kelas');
+    const { data, error } = await supabase
+      .from('room_contacts')
+      .select('id, room_id, name, role, instansi, email, phone, office_hours, avatar_url, sort_order')
+      .eq('room_id', roomId)
+      .order('sort_order', { ascending: true })
+      .order('id', { ascending: true });
+
+    if (error) {
+      throw new Error(error.message || 'Gagal memuat kontak kelas.');
     }
-    const mapped: RoomContact[] = (data.contacts || []).map((c: any) => ({
-      id: Number(c.id),
-      room_id: Number(c.room_id),
-      name: c.name || '',
-      role: c.role || null,
-      instansi: c.instansi || null,
-      email: c.email || null,
-      phone: c.phone || null,
-      office_hours: c.office_hours || null,
-      avatar_url: c.avatar_url || null,
-      sort_order: Number(c.sort_order || 0)
-    }));
-    setCached(cacheKey, mapped, CONTACTS_CACHE_TTL_MS);
-    return mapped;
+
+    const contacts = (data || []) as RoomContact[];
+    setCached(cacheKey, contacts, CONTACTS_CACHE_TTL_MS);
+    return contacts;
   },
 
-  async saveRoomContact(roomId: number, contact: {
-    id?: number;
-    name: string;
-    role?: string;
-    instansi?: string;
-    email?: string;
-    phone?: string;
-    office_hours?: string;
-    avatar_url?: string;
-    sort_order?: number;
-  }): Promise<void> {
-    const res = await fetch(`${API_BASE}/room-contacts.php`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
-      body: JSON.stringify({
-        action: 'save',
-        room_id: roomId,
-        ...contact
-      })
-    });
-    const data = await res.json();
-    if (!res.ok || !data.success) {
-      throw new Error(data.message || 'Gagal menyimpan kontak');
+  async saveRoomContact(
+    roomId: number,
+    contact: Partial<RoomContact> & { id?: number }
+  ): Promise<number> {
+    const name = String(contact.name || '').trim();
+    if (!name) {
+      throw new Error('Nama kontak wajib diisi.');
+    }
+
+    const payload = {
+      room_id: roomId,
+      name,
+      role: String(contact.role || '').trim(),
+      instansi: String(contact.instansi || '').trim(),
+      email: String(contact.email || '').trim(),
+      phone: String(contact.phone || '').trim(),
+      office_hours: String(contact.office_hours || '').trim(),
+      avatar_url: String(contact.avatar_url || '').trim(),
+      sort_order: Number(contact.sort_order) || 0,
+    };
+
+    if (contact.id && contact.id > 0) {
+      const { error } = await supabase
+        .from('room_contacts')
+        .update(payload)
+        .eq('id', contact.id)
+        .eq('room_id', roomId);
+
+      if (error) {
+        throw new Error(error.message || 'Gagal menyimpan kontak.');
+      }
+      invalidateCache(`contacts:${roomId}`);
+      return contact.id;
+    }
+
+    const { data, error } = await supabase
+      .from('room_contacts')
+      .insert(payload)
+      .select('id')
+      .single();
+
+    if (error || !data) {
+      throw new Error(error?.message || 'Gagal menambahkan kontak.');
     }
     invalidateCache(`contacts:${roomId}`);
+    return Number(data.id);
   },
 
-  async deleteRoomContact(roomId: number, contactId: number): Promise<void> {
-    const res = await fetch(`${API_BASE}/room-contacts.php`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
-      body: JSON.stringify({
-        action: 'delete',
-        room_id: roomId,
-        id: contactId
-      })
-    });
-    const data = await res.json();
-    if (!res.ok || !data.success) {
-      throw new Error(data.message || 'Gagal menghapus kontak');
+  async deleteRoomContact(roomId: number, id: number): Promise<void> {
+    const { error } = await supabase
+      .from('room_contacts')
+      .delete()
+      .eq('id', id)
+      .eq('room_id', roomId);
+
+    if (error) {
+      throw new Error(error.message || 'Gagal menghapus kontak.');
     }
     invalidateCache(`contacts:${roomId}`);
   },
 
   async copyFromRoom(roomId: number, fromRoomId: number): Promise<string> {
-    const res = await fetch(`${API_BASE}/room-contacts.php`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
-      body: JSON.stringify({
-        action: 'copy_from',
-        room_id: roomId,
-        from_room_id: fromRoomId
-      })
-    });
-    const data = await res.json();
-    if (!res.ok || !data.success) {
-      throw new Error(data.message || 'Gagal menyalin kontak');
+    if (!fromRoomId || fromRoomId === roomId) {
+      throw new Error('Kelas sumber tidak valid.');
     }
+
+    const { data: sourceContacts, error: srcErr } = await supabase
+      .from('room_contacts')
+      .select('name, role, instansi, email, phone, office_hours, avatar_url, sort_order')
+      .eq('room_id', fromRoomId)
+      .order('sort_order', { ascending: true })
+      .order('id', { ascending: true });
+
+    if (srcErr) {
+      throw new Error(srcErr.message || 'Gagal membaca kontak sumber.');
+    }
+
+    const srcList = sourceContacts || [];
+    if (srcList.length === 0) {
+      return '0 kontak disalin.';
+    }
+
+    const { data: maxRows } = await supabase
+      .from('room_contacts')
+      .select('sort_order')
+      .eq('room_id', roomId)
+      .order('sort_order', { ascending: false })
+      .limit(1);
+
+    const maxOrder = maxRows && maxRows.length > 0 ? Number(maxRows[0].sort_order) : -1;
+    const offset = maxOrder + 1;
+
+    const toInsert = srcList.map((c) => ({
+      room_id: roomId,
+      name: c.name,
+      role: c.role,
+      instansi: c.instansi,
+      email: c.email,
+      phone: c.phone,
+      office_hours: c.office_hours,
+      avatar_url: c.avatar_url,
+      sort_order: (Number(c.sort_order) || 0) + offset,
+    }));
+
+    const { error: insErr } = await supabase.from('room_contacts').insert(toInsert);
+    if (insErr) {
+      throw new Error(insErr.message || 'Gagal menyalin kontak.');
+    }
+
     invalidateCache(`contacts:${roomId}`);
-    return data.message || 'Kontak berhasil disalin';
-  }
+    return `${toInsert.length} kontak disalin.`;
+  },
 };

@@ -2,20 +2,6 @@
   command = "npm run build"
   publish = "dist"
 
-# Proxy /api requests to Railway backend
-[[redirects]]
-  from = "/api/*"
-  to = "https://gas-website-production-46db.up.railway.app/api/:splat"
-  status = 200
-  force = true
-
-# Proxy /uploads requests to Railway backend
-[[redirects]]
-  from = "/uploads/*"
-  to = "https://gas-website-production-46db.up.railway.app/uploads/:splat"
-  status = 200
-  force = true
-
 # Wajib untuk React SPA: semua route diarahkan ke index.html
 # Tanpa ini, refresh halaman di /dashboard akan 404
 [[redirects]]
@@ -27,8 +13,3 @@
   for = "/assets/*"
   [headers.values]
     Cache-Control = "public, max-age=31536000, immutable"
-
-[[headers]]
-  for = "/uploads/*"
-  [headers.values]
-    Cache-Control = "public, max-age=86400"

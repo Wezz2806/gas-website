@@ -1,6 +1,4 @@
-// Development: Vite proxy mengarahkan /api → XAMPP lokal
-// Production:  VITE_API_BASE_URL diisi URL Railway
-const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api';
+import { supabase, requireAppUser } from '../lib/supabase';
 
 export interface CommentItem {
   id: number;
@@ -8,75 +6,73 @@ export interface CommentItem {
   author: string;
   content: string;
   created_at: string;
+  room_id?: number | null;
 }
 
 export const commentService = {
-  async getComments(): Promise<CommentItem[]> {
-    const response = await fetch(`${API_BASE}/get-comments.php`, {
-      method: 'GET',
-      credentials: 'include',
-      headers: {
-        'X-Requested-With': 'XMLHttpRequest'
-      }
+  async getComments(roomId?: number): Promise<CommentItem[]> {
+    const { data, error } = await supabase.rpc('get_challenge_comments_with_authors', {
+      p_room_id: roomId ?? null,
     });
-    if (!response.ok) {
-      throw new Error('Gagal mengambil daftar tanggapan');
+    if (error) {
+      throw new Error(error.message || 'Gagal memuat komentar.');
     }
-    const data = await response.json();
-    return data.comments || [];
+    return (data || []) as CommentItem[];
   },
 
-  async addComment(content: string): Promise<CommentItem> {
-    const response = await fetch(`${API_BASE}/add-comment.php`, {
-      method: 'POST',
-      body: JSON.stringify({ content }),
-      credentials: 'include',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'XMLHttpRequest'
-      }
-    });
-
-    const data = await response.json();
-    if (!response.ok || !data.success) {
-      throw new Error(data.message || 'Gagal mengirim komentar');
+  async addComment(content: string, roomId?: number): Promise<CommentItem> {
+    const cleanContent = content.trim();
+    if (!cleanContent) {
+      throw new Error('Komentar tidak boleh kosong.');
     }
-    return data.comment;
+    const appUser = await requireAppUser();
+
+    const { data, error } = await supabase
+      .from('eco_challenge_comments')
+      .insert({
+        student_id: appUser.id,
+        room_id: roomId ?? null,
+        content: cleanContent,
+      })
+      .select('id, student_id, room_id, content, created_at')
+      .single();
+
+    if (error || !data) {
+      throw new Error(error?.message || 'Gagal mengirim komentar.');
+    }
+
+    return {
+      ...(data as Omit<CommentItem, 'author'>),
+      author: appUser.full_name,
+    };
   },
 
   async editComment(commentId: number, content: string): Promise<boolean> {
-    const response = await fetch(`${API_BASE}/edit-comment.php`, {
-      method: 'POST',
-      body: JSON.stringify({ comment_id: commentId, content }),
-      credentials: 'include',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'XMLHttpRequest'
-      }
-    });
+    const cleanContent = content.trim();
+    if (!cleanContent) {
+      throw new Error('Komentar tidak boleh kosong.');
+    }
 
-    const data = await response.json();
-    if (!response.ok || !data.success) {
-      throw new Error(data.message || 'Gagal mengedit komentar');
+    const { error } = await supabase
+      .from('eco_challenge_comments')
+      .update({ content: cleanContent })
+      .eq('id', commentId);
+
+    if (error) {
+      throw new Error(error.message || 'Gagal memperbarui komentar.');
     }
     return true;
   },
 
   async deleteComment(commentId: number): Promise<boolean> {
-    const response = await fetch(`${API_BASE}/delete-comment.php`, {
-      method: 'POST',
-      body: JSON.stringify({ comment_id: commentId }),
-      credentials: 'include',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'XMLHttpRequest'
-      }
-    });
+    const { error } = await supabase
+      .from('eco_challenge_comments')
+      .delete()
+      .eq('id', commentId);
 
-    const data = await response.json();
-    if (!response.ok || !data.success) {
-      throw new Error(data.message || 'Gagal menghapus komentar');
+    if (error) {
+      throw new Error(error.message || 'Gagal menghapus komentar.');
     }
     return true;
-  }
+  },
 };
