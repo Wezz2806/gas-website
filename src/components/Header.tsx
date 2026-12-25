@@ -10,14 +10,7 @@ import {
   Trash2
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-
-const getImageUrl = (path: string | null) => {
-  if (!path) return '';
-  if (path.startsWith('http://') || path.startsWith('https://') || path.startsWith('blob:')) return path;
-  const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api';
-  const BACKEND_URL = API_BASE.replace(/\/api$/, '') || '';
-  return `${BACKEND_URL}${path}`;
-};
+import { getImageUrl } from '../utils/imageUrl';
 
 
 
@@ -216,7 +209,7 @@ export default function Header({
             </div>
             
             <div className="w-10 h-10 rounded-full overflow-hidden border-2 border-[#91f78e] shadow-sm relative group-hover:scale-105 transition-transform">
-              {user && user.avatar_url ? (
+              {user && getImageUrl(user.avatar_url) ? (
                 <img 
                   alt="Profil Murid" 
                   src={getImageUrl(user.avatar_url)}

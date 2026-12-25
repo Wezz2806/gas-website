@@ -13,6 +13,19 @@ import {
   Loader2
 } from 'lucide-react';
 import { getImageUrl, handleImageError, getTestImageFallback } from '../utils/imageUrl';
+import { supabase, requireAppUser } from '../lib/supabase';
+
+function parseJsonSafe<T>(raw: unknown, fallback: T): T {
+  if (raw === null || raw === undefined || raw === '') return fallback;
+  if (typeof raw === 'string') {
+    try {
+      return JSON.parse(raw) as T;
+    } catch {
+      return fallback;
+    }
+  }
+  return raw as T;
+}
 
 export const SURVEY_QUESTIONS = [
   { id: 1, text: "Apakah kegiatan awal pembelajaran membantu anda memahami tujuan dan permasalahan yang akan dipelajari?" },
@@ -55,8 +68,8 @@ export const TEST_CASES = [
       },
       {
         type: "image",
-        value: "/uploads/test/kasus1_sampah_plastik.jpg",
-        values: ["/uploads/test/kasus1_sampah_plastik.jpg"],
+        value: "/test/kasus1_sampah_plastik.jpg",
+        values: ["/test/kasus1_sampah_plastik.jpg"],
         caption: "Gambar 1. Sampah Plastik Menimbun"
       },
       {
@@ -79,8 +92,8 @@ export const TEST_CASES = [
       },
       {
         type: "image",
-        value: "/uploads/test/kasus1_alur_mikroplastik.png",
-        values: ["/uploads/test/kasus1_alur_mikroplastik.png"],
+        value: "/test/kasus1_alur_mikroplastik.png",
+        values: ["/test/kasus1_alur_mikroplastik.png"],
         caption: "Gambar 2. Diagram Alur Proses Plastik dapat Masuk ke Makanan"
       },
       {
@@ -125,8 +138,8 @@ export const TEST_CASES = [
       },
       {
         type: "image",
-        value: "/uploads/test/kasus2_busa_sungai.jpg",
-        values: ["/uploads/test/kasus2_busa_sungai.jpg"],
+        value: "/test/kasus2_busa_sungai.jpg",
+        values: ["/test/kasus2_busa_sungai.jpg"],
         caption: "Gambar 3. Busa Tebal Menutup Sungai"
       },
       {
@@ -147,8 +160,8 @@ export const TEST_CASES = [
       },
       {
         type: "image",
-        value: "/uploads/test/kasus2_alur_eutrofikasi.png",
-        values: ["/uploads/test/kasus2_alur_eutrofikasi.png"],
+        value: "/test/kasus2_alur_eutrofikasi.png",
+        values: ["/test/kasus2_alur_eutrofikasi.png"],
         caption: "Gambar 4. Alur Pencemaram Detergen dan Proses Eutrofikasi"
       },
       {
@@ -186,8 +199,8 @@ export const TEST_CASES = [
       },
       {
         type: "image",
-        value: "/uploads/test/kasus3_penggunaan_pestisida.jpg",
-        values: ["/uploads/test/kasus3_penggunaan_pestisida.jpg"],
+        value: "/test/kasus3_penggunaan_pestisida.jpg",
+        values: ["/test/kasus3_penggunaan_pestisida.jpg"],
         caption: "Gambar 5. Penggunaan Peptisida di Sawah"
       },
       {
@@ -196,8 +209,8 @@ export const TEST_CASES = [
       },
       {
         type: "image",
-        value: "/uploads/test/kasus3_tren_pestisida.png",
-        values: ["/uploads/test/kasus3_tren_pestisida.png"],
+        value: "/test/kasus3_tren_pestisida.png",
+        values: ["/test/kasus3_tren_pestisida.png"],
         caption: "Gambar 6. Diagram Tren Penggunaan Peptisida"
       },
       {
@@ -231,8 +244,8 @@ export const TEST_CASES = [
       },
       {
         type: "image",
-        value: "/uploads/test/kasus4_pabrik_gas.jpg",
-        values: ["/uploads/test/kasus4_pabrik_gas.jpg"],
+        value: "/test/kasus4_pabrik_gas.jpg",
+        values: ["/test/kasus4_pabrik_gas.jpg"],
         caption: "Gambar 6. Pabrik dengan Cerobong Mengeluarkan Gas"
       },
       {
@@ -296,8 +309,8 @@ export const TEST_CASES = [
       },
       {
         type: "image",
-        value: "/uploads/test/kasus5_proses_pembakaran.png",
-        values: ["/uploads/test/kasus5_proses_pembakaran.png"],
+        value: "/test/kasus5_proses_pembakaran.png",
+        values: ["/test/kasus5_proses_pembakaran.png"],
         caption: "Gambar 7. Proses Pembakaran Bahan Bakar Fosil"
       },
       {
@@ -306,8 +319,8 @@ export const TEST_CASES = [
       },
       {
         type: "image",
-        value: "/uploads/test/kasus5_energi_perubahan_iklim.png",
-        values: ["/uploads/test/kasus5_energi_perubahan_iklim.png"],
+        value: "/test/kasus5_energi_perubahan_iklim.png",
+        values: ["/test/kasus5_energi_perubahan_iklim.png"],
         caption: "Gambar 8. Hubungan Energi Fosil dan Perubahan Iklim"
       },
       {
@@ -361,168 +374,270 @@ export default function EcoChallengeView({ roomId }: EcoChallengeViewProps) {
 
   // Load existing survey and test data on mount
   React.useEffect(() => {
-    const surveyUrl = roomId ? `/api/student-survey.php?room_id=${roomId}` : '/api/student-survey.php';
-    const testUrl = roomId ? `/api/student-test.php?room_id=${roomId}` : '/api/student-test.php';
+    let active = true;
 
-    // Fetch survey questions
-    const surveyQuestionsUrl = roomId ? `/api/student-survey.php?action=get_questions&room_id=${roomId}` : '/api/student-survey.php?action=get_questions';
-    fetch(surveyQuestionsUrl)
-      .then(res => res.json())
-      .then(data => {
-        if (data.success && Array.isArray(data.questions) && data.questions.length > 0) {
-          setSurveyQuestions(data.questions);
+    const loadAll = async () => {
+      try {
+        // 1. Fetch survey questions (room-specific with global fallback)
+        let qRows: any[] = [];
+        if (roomId) {
+          const { data } = await supabase
+            .from('room_survey_questions')
+            .select('id, question_order, text, is_active')
+            .eq('room_id', roomId)
+            .eq('is_active', true)
+            .order('question_order', { ascending: true })
+            .order('id', { ascending: true });
+          qRows = data || [];
         }
-      })
-      .catch(err => console.error(err));
+        if (qRows.length === 0) {
+          const { data } = await supabase
+            .from('survey_questions')
+            .select('id, question_order, text, is_active')
+            .eq('is_active', true)
+            .order('question_order', { ascending: true })
+            .order('id', { ascending: true });
+          qRows = data || [];
+        }
+        if (active && qRows.length > 0) {
+          setSurveyQuestions(qRows);
+        }
 
-    // Fetch survey
-    fetch(surveyUrl)
-      .then(res => res.json())
-      .then(data => {
-        if (data.success && data.survey) {
-          setSurveyAnswers(data.survey.answers || {});
-          setSurveyFeedback(data.survey.feedback || '');
+        // 2. Fetch test cases (room-specific with global fallback)
+        let caseRows: any[] = [];
+        if (roomId) {
+          const { data } = await supabase
+            .from('room_test_cases')
+            .select('*')
+            .eq('room_id', roomId)
+            .order('case_number', { ascending: true })
+            .order('id', { ascending: true });
+          if (data && data.length > 0) {
+            caseRows = data.map((row: any) => ({
+              id: Number(row.case_number ?? row.id),
+              title: row.title,
+              elements: parseJsonSafe(row.content_json, []),
+              questions: parseJsonSafe(row.questions_json, [])
+            }));
+          }
+        }
+        if (caseRows.length === 0) {
+          const { data } = await supabase
+            .from('test_cases')
+            .select('*')
+            .order('id', { ascending: true });
+          if (data && data.length > 0) {
+            caseRows = data.map((row: any) => ({
+              id: Number(row.id),
+              title: row.title,
+              elements: parseJsonSafe(row.content_json, []),
+              questions: parseJsonSafe(row.questions_json, [])
+            }));
+          }
+        }
+        if (active) {
+          setTestCases(caseRows.length > 0 ? caseRows : TEST_CASES);
+        }
+
+        // 3. Fetch student's own survey & test state
+        const appUser = await requireAppUser().catch(() => null);
+        if (!appUser || !active) return;
+
+        const [{ data: surveyRow }, { data: testRow }] = await Promise.all([
+          supabase
+            .from('student_surveys')
+            .select('*')
+            .eq('student_id', appUser.id)
+            .maybeSingle(),
+          supabase
+            .from('student_tests')
+            .select('*')
+            .eq('student_id', appUser.id)
+            .maybeSingle()
+        ]);
+
+        if (!active) return;
+
+        if (surveyRow) {
+          setSurveyAnswers(parseJsonSafe(surveyRow.answers, {}));
+          setSurveyFeedback(surveyRow.feedback || '');
           setSubmittedAngket(true);
         } else {
           setSurveyAnswers({});
           setSurveyFeedback('');
           setSubmittedAngket(false);
         }
-      })
-      .catch(err => console.error(err));
 
-    // Fetch test
-    fetch(testUrl)
-      .then(res => res.json())
-      .then(data => {
-        if (data.success && data.test) {
-          setTestAnswers(data.test.answers || {});
-          setTestStep(data.test.current_step || 1);
-          setTestSubmitted(data.test.submitted === 1);
-          setSubmittedTest(data.test.submitted === 1);
+        if (testRow) {
+          setTestAnswers(parseJsonSafe(testRow.answers, {}));
+          setTestStep(Number(testRow.current_step) || 1);
+          const isSub = Boolean(testRow.submitted);
+          setTestSubmitted(isSub);
+          setSubmittedTest(isSub);
         } else {
           setTestAnswers({});
           setTestStep(1);
           setTestSubmitted(false);
           setSubmittedTest(false);
         }
-      })
-      .catch(err => console.error(err));
-
-    // Fetch cases
-    const casesUrl = roomId ? `/api/student-test.php?action=get_cases&room_id=${roomId}` : '/api/student-test.php?action=get_cases';
-    fetch(casesUrl)
-      .then(res => res.json())
-      .then(data => {
-        if (data.success && data.cases && data.cases.length > 0) {
-          setTestCases(data.cases);
-        } else {
+      } catch (err) {
+        console.error(err);
+        if (active && testCases.length === 0) {
           setTestCases(TEST_CASES);
         }
-      })
-      .catch(() => {
-        setTestCases(TEST_CASES);
-      });
+      }
+    };
+
+    void loadAll();
+    return () => {
+      active = false;
+    };
   }, [roomId]);
 
-  const handleOpenTest = () => {
+  const handleOpenTest = async () => {
     setShowTestModal(true);
     setIsLoadingTest(true);
-    const testUrl = roomId ? `/api/student-test.php?room_id=${roomId}` : '/api/student-test.php';
-    fetch(testUrl)
-      .then(res => res.json())
-      .then(data => {
-        if (data.success && data.test) {
-          setTestAnswers(data.test.answers || {});
-          setTestStep(data.test.current_step || 1);
-          setTestSubmitted(data.test.submitted === 1);
-          setSubmittedTest(data.test.submitted === 1);
-        }
-      })
-      .catch(err => console.error(err))
-      .finally(() => setIsLoadingTest(false));
+    try {
+      const appUser = await requireAppUser();
+      const { data: testRow } = await supabase
+        .from('student_tests')
+        .select('*')
+        .eq('student_id', appUser.id)
+        .maybeSingle();
+
+      if (testRow) {
+        setTestAnswers(parseJsonSafe(testRow.answers, {}));
+        setTestStep(Number(testRow.current_step) || 1);
+        const isSub = Boolean(testRow.submitted);
+        setTestSubmitted(isSub);
+        setSubmittedTest(isSub);
+      }
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setIsLoadingTest(false);
+    }
   };
 
   const handleSaveTestProgress = async (nextStep: number, isSubmitting = false) => {
     setIsSavingTest(true);
     setTestSuccessMessage(null);
     try {
-      const res = await fetch('/api/student-test.php', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          answers: testAnswers,
-          current_step: nextStep,
-          submitted: isSubmitting ? 1 : 0,
-          room_id: roomId
-        })
-      });
-      const data = await res.json();
-      if (data.success) {
-        if (isSubmitting) {
-          setTestSubmitted(true);
-          setSubmittedTest(true);
-          setTestSuccessMessage('Test evaluasi berhasil dikirimkan!');
-          setTimeout(() => {
-            setShowTestModal(false);
-            setTestSuccessMessage(null);
-          }, 3000);
-        } else {
-          setTestStep(nextStep);
-          setTestSuccessMessage('Progress berhasil disimpan.');
-          setTimeout(() => setTestSuccessMessage(null), 2000);
-        }
-      } else {
-        alert(data.message || 'Gagal menyimpan test.');
+      const appUser = await requireAppUser();
+      if (appUser.role !== 'student') {
+        alert('Hanya murid yang dapat mengerjakan test.');
+        return;
       }
-    } catch (err) {
-      alert('Terjadi kesalahan koneksi.');
+
+      const { data: existing } = await supabase
+        .from('student_tests')
+        .select('submitted')
+        .eq('student_id', appUser.id)
+        .maybeSingle();
+
+      if (existing?.submitted) {
+        alert('Test Anda sudah dikirimkan dan tidak dapat diubah lagi.');
+        setTestSubmitted(true);
+        setSubmittedTest(true);
+        return;
+      }
+
+      const { error } = await supabase
+        .from('student_tests')
+        .upsert(
+          {
+            student_id: appUser.id,
+            room_id: roomId || null,
+            answers: JSON.stringify(testAnswers),
+            current_step: nextStep,
+            submitted: isSubmitting,
+            updated_at: new Date().toISOString()
+          },
+          { onConflict: 'student_id' }
+        );
+
+      if (error) {
+        alert(error.message || 'Gagal menyimpan test.');
+        return;
+      }
+
+      if (isSubmitting) {
+        setTestSubmitted(true);
+        setSubmittedTest(true);
+        setTestSuccessMessage('Test evaluasi berhasil dikirimkan!');
+        setTimeout(() => {
+          setShowTestModal(false);
+          setTestSuccessMessage(null);
+        }, 3000);
+      } else {
+        setTestStep(nextStep);
+        setTestSuccessMessage('Progress berhasil disimpan.');
+        setTimeout(() => setTestSuccessMessage(null), 2000);
+      }
+    } catch (err: any) {
+      alert(err?.message || 'Terjadi kesalahan koneksi.');
     } finally {
       setIsSavingTest(false);
     }
   };
 
-  const handleOpenSurvey = () => {
+  const handleOpenSurvey = async () => {
     setShowSurveyModal(true);
     setIsLoadingSurvey(true);
-    const surveyUrl = roomId ? `/api/student-survey.php?room_id=${roomId}` : '/api/student-survey.php';
-    fetch(surveyUrl)
-      .then(res => res.json())
-      .then(data => {
-        if (data.success && data.survey) {
-          setSurveyAnswers(data.survey.answers || {});
-          setSurveyFeedback(data.survey.feedback || '');
-        }
-      })
-      .catch(err => console.error(err))
-      .finally(() => setIsLoadingSurvey(false));
+    try {
+      const appUser = await requireAppUser();
+      const { data: surveyRow } = await supabase
+        .from('student_surveys')
+        .select('*')
+        .eq('student_id', appUser.id)
+        .maybeSingle();
+
+      if (surveyRow) {
+        setSurveyAnswers(parseJsonSafe(surveyRow.answers, {}));
+        setSurveyFeedback(surveyRow.feedback || '');
+      }
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setIsLoadingSurvey(false);
+    }
   };
 
   const handleSaveSurvey = async () => {
     setIsSavingSurvey(true);
     setSurveySuccessMessage(null);
     try {
-      const res = await fetch('/api/student-survey.php', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          answers: surveyAnswers,
-          feedback: surveyFeedback,
-          room_id: roomId
-        })
-      });
-      const data = await res.json();
-      if (data.success) {
-        setSubmittedAngket(true);
-        setSurveySuccessMessage('Angket respon berhasil disimpan!');
-        setTimeout(() => {
-          setSurveySuccessMessage(null);
-        }, 3000);
-      } else {
-        alert(data.message || 'Gagal menyimpan angket.');
+      const appUser = await requireAppUser();
+      if (appUser.role !== 'student') {
+        alert('Hanya murid yang dapat mengisi angket respon.');
+        return;
       }
-    } catch (err) {
-      alert('Terjadi kesalahan koneksi.');
+
+      const { error } = await supabase
+        .from('student_surveys')
+        .upsert(
+          {
+            student_id: appUser.id,
+            room_id: roomId || null,
+            answers: JSON.stringify(surveyAnswers),
+            feedback: surveyFeedback,
+            updated_at: new Date().toISOString()
+          },
+          { onConflict: 'student_id' }
+        );
+
+      if (error) {
+        alert(error.message || 'Gagal menyimpan angket.');
+        return;
+      }
+
+      setSubmittedAngket(true);
+      setSurveySuccessMessage('Angket respon berhasil disimpan!');
+      setTimeout(() => {
+        setSurveySuccessMessage(null);
+      }, 3000);
+    } catch (err: any) {
+      alert(err?.message || 'Terjadi kesalahan koneksi.');
     } finally {
       setIsSavingSurvey(false);
     }

@@ -1,13 +1,14 @@
 import React, { useState } from 'react';
-import { Mail, Lock, Eye, EyeOff, LogIn, AlertCircle } from 'lucide-react';
+import { Mail, Lock, Eye, EyeOff, LogIn, AlertCircle, CheckCircle } from 'lucide-react';
 import { AuthPage } from '../../types';
 
 interface LoginPageProps {
   onNavigate: (page: AuthPage) => void;
   onLogin: (email: string, password: string) => Promise<void>;
+  notice?: string;
 }
 
-export default function LoginPage({ onNavigate, onLogin }: LoginPageProps) {
+export default function LoginPage({ onNavigate, onLogin, notice = '' }: LoginPageProps) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -43,6 +44,14 @@ export default function LoginPage({ onNavigate, onLogin }: LoginPageProps) {
           Silakan masuk menggunakan akun Anda untuk melanjutkan aktivitas keberlanjutan.
         </p>
       </div>
+
+      {/* Tampilan Success Notice (misal setelah reset password) */}
+      {notice && !error && (
+        <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-2xl flex items-start gap-3 text-emerald-800 text-xs font-semibold animate-in fade-in duration-300">
+          <CheckCircle className="w-5 h-5 text-emerald-600 shrink-0" />
+          <p className="leading-relaxed">{notice}</p>
+        </div>
+      )}
 
       {/* Tampilan Error Alert */}
       {error && (

@@ -12,6 +12,8 @@ import {
   UserCog
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { supabase, invokeEdgeFunction } from '../../lib/supabase';
+import { getImageUrl } from '../../utils/imageUrl';
 
 interface UserData {
   id: number;
@@ -23,14 +25,6 @@ interface UserData {
   last_login: string | null;
   created_at: string;
 }
-
-const getImageUrl = (path: string | null) => {
-  if (!path) return '';
-  if (path.startsWith('http://') || path.startsWith('https://')) return path;
-  const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api';
-  const BACKEND_URL = API_BASE.replace(/\/api$/, '') || '';
-  return `${BACKEND_URL}${path}`;
-};
 
 export default function AdminUsersView() {
   const { user: currentUser } = useAuth();
@@ -48,18 +42,31 @@ export default function AdminUsersView() {
   const fetchUsers = async () => {
     setLoading(true);
     try {
-      const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api';
-      const url = `${API_BASE}/admin/users.php?search=${encodeURIComponent(search)}&role=${encodeURIComponent(roleFilter)}`;
-      const res = await fetch(url, { credentials: 'include' });
-      const data = await res.json();
-      if (data.success) {
-        setUsers(data.users);
-      } else {
-        showNotification(data.message || 'Gagal mengambil data pengguna.', 'error');
+      let query = supabase
+        .from('users')
+        .select('id, full_name, email, role, avatar_url, auth_provider, last_login, created_at')
+        .order('created_at', { ascending: false });
+
+      const cleanSearch = search.trim();
+      if (cleanSearch) {
+        const escaped = cleanSearch.replace(/[%_,]/g, '');
+        if (escaped) {
+          query = query.or(`full_name.ilike.%${escaped}%,email.ilike.%${escaped}%`);
+        }
       }
-    } catch (err) {
+      if (roleFilter === 'student' || roleFilter === 'admin') {
+        query = query.eq('role', roleFilter);
+      }
+
+      const { data, error } = await query;
+      if (error) {
+        showNotification(error.message || 'Gagal mengambil data pengguna.', 'error');
+      } else {
+        setUsers((data || []) as UserData[]);
+      }
+    } catch (err: any) {
       console.error(err);
-      showNotification('Koneksi gagal. Silakan coba beberapa saat lagi.', 'error');
+      showNotification(err?.message || 'Gagal mengambil data pengguna.', 'error');
     } finally {
       setLoading(false);
     }
@@ -82,23 +89,19 @@ export default function AdminUsersView() {
 
   const handleRoleChange = async (userId: number, role: 'student' | 'admin') => {
     try {
-      const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api';
-      const res = await fetch(`${API_BASE}/admin/update-role.php`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId, role }),
-        credentials: 'include'
+      const { error } = await supabase.rpc('admin_update_user_role', {
+        p_user_id: userId,
+        p_role: role,
       });
-      const data = await res.json();
-      if (data.success) {
-        showNotification(data.message || 'Role berhasil diperbarui.', 'success');
-        setUsers(prev => prev.map(u => u.id === userId ? { ...u, role } : u));
+      if (error) {
+        showNotification(error.message || 'Gagal memperbarui role.', 'error');
       } else {
-        showNotification(data.message || 'Gagal memperbarui role.', 'error');
+        showNotification('Role berhasil diperbarui.', 'success');
+        setUsers(prev => prev.map(u => u.id === userId ? { ...u, role } : u));
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
-      showNotification('Terjadi kesalahan koneksi.', 'error');
+      showNotification(err?.message || 'Gagal memperbarui role.', 'error');
     } finally {
       setUpdatingRoleId(null);
       setSelectedRole(null);
@@ -107,23 +110,18 @@ export default function AdminUsersView() {
 
   const handleDeleteUser = async (userId: number) => {
     try {
-      const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api';
-      const res = await fetch(`${API_BASE}/admin/delete-user.php`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId }),
-        credentials: 'include'
+      const data = await invokeEdgeFunction<{ success?: boolean; message?: string }>('admin-delete-user', {
+        userId,
       });
-      const data = await res.json();
-      if (data.success) {
+      if (data?.success) {
         showNotification(data.message || 'Pengguna berhasil dihapus.', 'success');
         setUsers(prev => prev.filter(u => u.id !== userId));
       } else {
-        showNotification(data.message || 'Gagal menghapus pengguna.', 'error');
+        showNotification(data?.message || 'Gagal menghapus pengguna.', 'error');
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
-      showNotification('Terjadi kesalahan koneksi.', 'error');
+      showNotification(err?.message || 'Gagal menghapus pengguna.', 'error');
     } finally {
       setConfirmDeleteId(null);
     }
@@ -138,7 +136,7 @@ export default function AdminUsersView() {
       <tr key={item.id} className="hover:bg-slate-50/50 transition-colors">
         {/* Name / Email / Avatar */}
         <td className="py-4 px-6 flex items-center gap-3">
-          {item.avatar_url ? (
+          {getImageUrl(item.avatar_url) ? (
             <img 
               src={getImageUrl(item.avatar_url)} 
               alt={item.full_name} 

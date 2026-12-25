@@ -21,8 +21,7 @@ import {
 import { videoService, VideoItem, VideoComment } from '@/services/videoService';
 import { Room } from '../../types';
 import { roomService } from '../../services/roomService';
-
-const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api';
+import { getImageUrl, optimizeCloudinaryUrl } from '../../utils/imageUrl';
 
 interface AdminEcocreationViewProps {
   roomId?: number;
@@ -399,12 +398,22 @@ export default function AdminEcocreationView({ roomId }: AdminEcocreationViewPro
 
             {/* Video Player */}
             <div className="bg-black aspect-video flex items-center justify-center">
-              <video
-                src={`${API_BASE}/stream-video.php?filename=${activeVideo.filename}`}
-                controls
-                autoPlay
-                className="w-full h-full max-h-[70vh] object-contain"
-              />
+              {activeVideo.storage_url ? (
+                <video
+                  src={optimizeCloudinaryUrl(activeVideo.storage_url)}
+                  controls
+                  autoPlay
+                  className="w-full h-full max-h-[70vh] object-contain"
+                />
+              ) : (
+                <div className="flex flex-col items-center justify-center text-slate-300 p-8 text-center space-y-2">
+                  <Film className="w-12 h-12 text-slate-500" />
+                  <p className="text-sm font-bold text-white">File Video Lama Tidak Tersedia</p>
+                  <p className="text-xs text-slate-400 max-w-md">
+                    Video ini berasal dari unggahan lama sebelum migrasi cloud sehingga berkasnya tidak lagi tersedia untuk diputar.
+                  </p>
+                </div>
+              )}
             </div>
 
             {/* Footer */}
@@ -472,9 +481,9 @@ export default function AdminEcocreationView({ roomId }: AdminEcocreationViewPro
                   >
                     {/* User Avatar */}
                     <div className="w-9 h-9 rounded-full overflow-hidden bg-slate-200 flex-shrink-0 flex items-center justify-center font-bold text-xs uppercase text-slate-600 border border-slate-200">
-                      {comment.avatar_url ? (
+                      {getImageUrl(comment.avatar_url) ? (
                         <img
-                          src={`${API_BASE.replace(/\/api$/, '')}${comment.avatar_url}`}
+                          src={getImageUrl(comment.avatar_url)}
                           alt={comment.author}
                           className="w-full h-full object-cover"
                         />

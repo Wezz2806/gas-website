@@ -17,6 +17,7 @@ import {
   ClipboardList
 } from 'lucide-react';
 import { submissionService } from '../services/submissionService';
+import { supabase, requireAppUser } from '../lib/supabase';
 import LkmReaderModal from './LkmReaderModal';
 
 interface EcoLabViewProps {
@@ -39,63 +40,85 @@ export default function EcoLabView({ setActiveTab, onSelectBook, roomId }: EcoLa
   const [isLoadingJournal, setIsLoadingJournal] = useState(false);
   const [journalSuccessMessage, setJournalSuccessMessage] = useState<string | null>(null);
 
-  const handleOpenJournal = () => {
+  const buildEmptyJournalRows = (): JournalRow[] =>
+    Array.from({ length: 12 }, (_, i) => ({
+      row_index: i,
+      tanggal: '',
+      warna: '',
+      aroma: '',
+      gas: '',
+      alasan: '',
+      solusi: ''
+    }));
+
+  const handleOpenJournal = async () => {
     setShowJournalModal(true);
     setIsLoadingJournal(true);
-    fetch('/api/sustainability-journal.php')
-      .then(res => res.json())
-      .then(data => {
-        if (data.success && data.journal) {
-          setJournalRows(data.journal);
-        } else {
-          // Initialize empty journal rows if fails
-          const emptyRows = Array.from({ length: 12 }, (_, i) => ({
-            row_index: i,
-            tanggal: '',
-            warna: '',
-            aroma: '',
-            gas: '',
-            alasan: '',
-            solusi: ''
-          }));
-          setJournalRows(emptyRows);
-        }
-      })
-      .catch(() => {
-        const emptyRows = Array.from({ length: 12 }, (_, i) => ({
+    try {
+      const appUser = await requireAppUser();
+      const { data, error } = await supabase
+        .from('sustainability_journals')
+        .select('*')
+        .eq('student_id', appUser.id)
+        .order('row_index', { ascending: true });
+
+      if (error) throw error;
+
+      const byIdx = new Map<number, any>();
+      for (const r of data || []) {
+        byIdx.set(Number(r.row_index), r);
+      }
+      const standardized: JournalRow[] = Array.from({ length: 12 }, (_, i) => {
+        const found = byIdx.get(i);
+        return {
           row_index: i,
-          tanggal: '',
-          warna: '',
-          aroma: '',
-          gas: '',
-          alasan: '',
-          solusi: ''
-        }));
-        setJournalRows(emptyRows);
-      })
-      .finally(() => {
-        setIsLoadingJournal(false);
+          tanggal: found?.tanggal ?? '',
+          warna: found?.warna ?? '',
+          aroma: found?.aroma ?? '',
+          gas: found?.gas ?? '',
+          alasan: found?.alasan ?? '',
+          solusi: found?.solusi ?? ''
+        };
       });
+      setJournalRows(standardized);
+    } catch {
+      setJournalRows(buildEmptyJournalRows());
+    } finally {
+      setIsLoadingJournal(false);
+    }
   };
 
   const handleSaveJournal = async () => {
     setIsSavingJournal(true);
     setJournalSuccessMessage(null);
     try {
-      const res = await fetch('/api/sustainability-journal.php', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ journal: journalRows })
-      });
-      const data = await res.json();
-      if (data.success) {
-        setJournalSuccessMessage('Jurnal monitoring berhasil disimpan!');
-        setTimeout(() => setJournalSuccessMessage(null), 3000);
-      } else {
-        alert(data.message || 'Gagal menyimpan jurnal.');
+      const appUser = await requireAppUser();
+      const payload = journalRows
+        .filter((r) => r.row_index >= 0 && r.row_index <= 11)
+        .map((r) => ({
+          student_id: appUser.id,
+          room_id: roomId ?? null,
+          row_index: r.row_index,
+          tanggal: r.tanggal ?? '',
+          warna: r.warna ?? '',
+          aroma: r.aroma ?? '',
+          gas: r.gas ?? '',
+          alasan: r.alasan ?? '',
+          solusi: r.solusi ?? '',
+          updated_at: new Date().toISOString()
+        }));
+
+      if (payload.length > 0) {
+        const { error } = await supabase
+          .from('sustainability_journals')
+          .upsert(payload, { onConflict: 'student_id,row_index' });
+        if (error) throw error;
       }
-    } catch (err) {
-      alert('Terjadi kesalahan koneksi.');
+
+      setJournalSuccessMessage('Jurnal monitoring berhasil disimpan!');
+      setTimeout(() => setJournalSuccessMessage(null), 3000);
+    } catch (err: any) {
+      alert(err?.message || 'Gagal menyimpan jurnal.');
     } finally {
       setIsSavingJournal(false);
     }
@@ -111,9 +134,11 @@ export default function EcoLabView({ setActiveTab, onSelectBook, roomId }: EcoLa
           const roomMeetings = await roomService.getRoomMeetings(roomId);
           setMeetings(roomMeetings.length > 0 ? roomMeetings : initialMeetings);
         } else {
-          const res = await fetch('/api/ecolab.php');
-          const data = await res.json();
-          setMeetings(data.success && data.meetings ? data.meetings : initialMeetings);
+          const { data, error } = await supabase
+            .from('ecolab_meetings')
+            .select('*')
+            .order('number', { ascending: true });
+          setMeetings(!error && data && data.length > 0 ? (data as Meeting[]) : initialMeetings);
         }
       } catch {
         setMeetings(initialMeetings);

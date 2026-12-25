@@ -16,6 +16,7 @@ import {
   Layers
 } from 'lucide-react';
 import { AdminTab } from '../../types';
+import { supabase } from '../../lib/supabase';
 
 interface DashboardStats {
   total_users: number;
@@ -83,22 +84,18 @@ export default function AdminDashboardView({ setActiveTab, onSelectRoom }: Admin
     setLoading(true);
     setError('');
     try {
-      const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api';
-      const res = await fetch(`${API_BASE}/admin/dashboard-stats.php`, {
-        headers: { 'X-Requested-With': 'XMLHttpRequest' },
-        credentials: 'include'
-      });
-      const data = await res.json();
-      if (data.success) {
-        setStats(data.stats);
-        setRooms(data.rooms || []);
-        setActivity(data.activity || []);
+      const { data, error: rpcErr } = await supabase.rpc('admin_dashboard_stats');
+      if (rpcErr || !data) {
+        setError(rpcErr?.message || 'Gagal memuat statistik admin.');
       } else {
-        setError(data.message || 'Gagal memuat statistik admin.');
+        const payload = data as any;
+        setStats(payload.stats);
+        setRooms(payload.rooms || []);
+        setActivity(payload.activity || []);
       }
     } catch (err: any) {
       console.error(err);
-      setError('Koneksi ke server gagal. Pastikan backend aktif.');
+      setError(err?.message || 'Gagal memuat statistik admin.');
     } finally {
       setLoading(false);
     }

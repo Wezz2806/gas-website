@@ -27,9 +27,7 @@ import { Assignment, AssignmentComment, AssignmentSubmission } from '../../types
 import { assignmentService, AssignmentDetailResponse } from '../../services/assignmentService';
 import { useAuth } from '../../context/AuthContext';
 import AssignmentFormModal from './AssignmentFormModal';
-
-const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api';
-const BACKEND_URL = API_BASE.replace(/\/api$/, '') || '';
+import { openOrDownloadDocument } from '../../services/storageService';
 
 interface AssignmentModalProps {
   assignmentId: number;
@@ -490,15 +488,19 @@ export default function AssignmentModal({
                       </div>
                     </div>
 
-                    <a
-                      href={BACKEND_URL ? `${BACKEND_URL}/uploads/assignment_attachments/${assignment.attachment_path}` : `/uploads/assignment_attachments/${assignment.attachment_path}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="px-3 py-1.5 rounded-md border border-[#dadce0] text-[#1967d2] hover:bg-white text-xs font-medium flex items-center gap-1.5 shrink-0 transition-colors"
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void openOrDownloadDocument(
+                          assignment.attachment_path,
+                          assignment.attachment_name || 'lampiran'
+                        ).catch((err: any) => alert(err?.message || 'Gagal membuka lampiran.'));
+                      }}
+                      className="px-3 py-1.5 rounded-md border border-[#dadce0] text-[#1967d2] hover:bg-white text-xs font-medium flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer"
                     >
                       <Download className="w-3.5 h-3.5" />
                       <span>Unduh</span>
-                    </a>
+                    </button>
                   </div>
                 </div>
               )}
@@ -646,15 +648,25 @@ export default function AssignmentModal({
                               {my_submission.original_name}
                             </span>
                           </div>
-                          <a
-                            href={BACKEND_URL ? `${BACKEND_URL}/uploads/assignments/${my_submission.filename}` : `/uploads/assignments/${my_submission.filename}`}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="p-1 text-[#1967d2] hover:bg-blue-50 rounded transition-colors shrink-0"
-                            title="Unduh berkas"
-                          >
-                            <Download className="w-4 h-4" />
-                          </a>
+                          {my_submission.storage_path ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void openOrDownloadDocument(
+                                  my_submission.storage_path,
+                                  my_submission.original_name
+                                ).catch((err: any) => alert(err?.message || 'Gagal membuka berkas.'));
+                              }}
+                              className="p-1 text-[#1967d2] hover:bg-blue-50 rounded transition-colors shrink-0 cursor-pointer"
+                              title="Unduh berkas"
+                            >
+                              <Download className="w-4 h-4" />
+                            </button>
+                          ) : (
+                            <span className="text-[10px] text-amber-700 bg-amber-50 px-2 py-0.5 rounded shrink-0">
+                              Berkas lama
+                            </span>
+                          )}
                         </div>
 
                         {/* Grade & feedback display */}
@@ -822,15 +834,23 @@ export default function AssignmentModal({
                                     <span className="text-[#5f6368] truncate max-w-[150px]">
                                       {sub.original_name}
                                     </span>
-                                    <a
-                                      href={BACKEND_URL ? `${BACKEND_URL}/uploads/assignments/${sub.filename}` : `/uploads/assignments/${sub.filename}`}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className="text-[#1967d2] hover:underline font-medium text-[10px] flex items-center gap-1"
-                                    >
-                                      <Download className="w-3 h-3" />
-                                      <span>Unduh</span>
-                                    </a>
+                                    {sub.storage_path ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          void openOrDownloadDocument(
+                                            sub.storage_path,
+                                            sub.original_name
+                                          ).catch((err: any) => alert(err?.message || 'Gagal mengunduh berkas.'));
+                                        }}
+                                        className="text-[#1967d2] hover:underline font-medium text-[10px] flex items-center gap-1 cursor-pointer"
+                                      >
+                                        <Download className="w-3 h-3" />
+                                        <span>Unduh</span>
+                                      </button>
+                                    ) : (
+                                      <span className="text-[10px] text-stone-400 italic">Berkas lama</span>
+                                    )}
                                   </div>
 
                                   <div className="flex items-center gap-1.5">

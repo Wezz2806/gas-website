@@ -9,6 +9,7 @@ import {
 import BookReaderModal from './BookReaderModal';
 
 import { roomService } from '../services/roomService';
+import { supabase } from '../lib/supabase';
 
 interface EcoPediaViewProps {
   searchQuery: string;
@@ -47,33 +48,40 @@ export default function EcoPediaView({
       return;
     }
 
-    const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api';
-    fetch(`${API_BASE}/ecopedia.php`)
-      .then(res => res.json())
-      .then(data => {
-        if (data.success && data.books) {
-          const mappedBooks = data.books.map((b: any) => ({
-            id: b.id,
-            title: b.title,
-            category: b.category || '',
-            tagClass: b.tag_class || 'bg-primary-container text-on-primary-fixed',
-            icon: b.icon || 'science',
-            description: b.description || '',
-            content: b.content || '',
-            pdfUrl: b.pdf_url || '#',
-            flipUrl: b.flip_url || null,
-            coverUrl: b.cover_url || ''
-          }));
-          setBooks(mappedBooks);
-        } else {
+    supabase
+      .from('ecopedia_books')
+      .select('*')
+      .then(
+        ({ data, error }) => {
+          if (!error && data && data.length > 0) {
+            const sorted = [...data].sort((a: any, b: any) => {
+              const rank = (id: string) =>
+                id === 'green-chemistry' ? 1 : id === 'ecoenzyme' ? 2 : 3;
+              return rank(String(a.id)) - rank(String(b.id));
+            });
+            const mappedBooks = sorted.map((b: any) => ({
+              id: b.id,
+              title: b.title,
+              category: b.category || '',
+              tagClass: b.tag_class || 'bg-primary-container text-on-primary-fixed',
+              icon: b.icon || 'science',
+              description: b.description || '',
+              content: b.content || '',
+              pdfUrl: b.pdf_url || '#',
+              flipUrl: b.flip_url || null,
+              coverUrl: b.cover_url || ''
+            }));
+            setBooks(mappedBooks);
+          } else {
+            setBooks(initialBooks);
+          }
+        },
+        (err) => {
+          console.error('Error fetching books:', err);
           setBooks(initialBooks);
         }
-      })
-      .catch(err => {
-        console.error('Error fetching books:', err);
-        setBooks(initialBooks);
-      })
-      .finally(() => setIsLoading(false));
+      )
+      .then(() => setIsLoading(false));
   }, [roomId]);
 
   useEffect(() => {

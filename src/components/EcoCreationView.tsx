@@ -20,10 +20,8 @@ import {
   Send
 } from 'lucide-react';
 import { videoService, VideoItem, VideoComment } from '@/services/videoService';
+import { optimizeCloudinaryUrl } from '../utils/imageUrl';
 import { useAuth } from '../context/AuthContext';
-
-const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api';
-const BACKEND_URL = API_BASE.replace(/\/api$/, '') || '';
 
 interface EcoCreationViewProps {
   searchQuery: string;
@@ -381,6 +379,8 @@ export default function EcoCreationView({ searchQuery, roomId }: EcoCreationView
           category: updatedVideo.category,
           filename: updatedVideo.filename,
           original_name: updatedVideo.original_name,
+          storage_url: updatedVideo.storage_url,
+          storage_public_id: updatedVideo.storage_public_id,
           duration: updatedVideo.duration
         } : v)
       );
@@ -532,24 +532,31 @@ export default function EcoCreationView({ searchQuery, roomId }: EcoCreationView
               >
                 {/* Cover Preview */}
                 <div className="relative h-44 bg-gray-950 flex items-center justify-center overflow-hidden">
-                  <video 
-                    src={`${API_BASE}/stream-video.php?filename=${video.filename}`}
-                    preload="metadata"
-                    muted
-                    playsInline
-                    loop
-                    onMouseEnter={(e) => {
-                      const playPromise = e.currentTarget.play();
-                      if (playPromise !== undefined) {
-                        playPromise.catch(() => {});
-                      }
-                    }}
-                    onMouseLeave={(e) => {
-                      e.currentTarget.pause();
-                      e.currentTarget.currentTime = 0;
-                    }}
-                    className="absolute inset-0 w-full h-full object-cover opacity-60 group-hover:opacity-90 group-hover:scale-105 transition-all duration-700"
-                  />
+                  {video.storage_url ? (
+                    <video 
+                      src={optimizeCloudinaryUrl(video.storage_url)}
+                      preload="metadata"
+                      muted
+                      playsInline
+                      loop
+                      onMouseEnter={(e) => {
+                        const playPromise = e.currentTarget.play();
+                        if (playPromise !== undefined) {
+                          playPromise.catch(() => {});
+                        }
+                      }}
+                      onMouseLeave={(e) => {
+                        e.currentTarget.pause();
+                        e.currentTarget.currentTime = 0;
+                      }}
+                      className="absolute inset-0 w-full h-full object-cover opacity-60 group-hover:opacity-90 group-hover:scale-105 transition-all duration-700"
+                    />
+                  ) : (
+                    <div className="absolute inset-0 flex flex-col items-center justify-center bg-gray-900 text-gray-400 px-4 text-center">
+                      <FileVideo className="w-7 h-7 mb-1.5 opacity-60" />
+                      <span className="text-[11px] font-medium">Video lama belum tersedia</span>
+                    </div>
+                  )}
                   <div className="absolute inset-0 bg-gradient-to-t from-black/50 via-black/0 to-transparent z-[1]"></div>
                   
                   {/* Floating Category Badge - Removed */}
@@ -982,12 +989,22 @@ export default function EcoCreationView({ searchQuery, roomId }: EcoCreationView
 
             {/* Video Player Component */}
             <div className="bg-black aspect-video flex items-center justify-center relative group">
-              <video 
-                src={`${API_BASE}/stream-video.php?filename=${activeVideo.filename}`} 
-                controls 
-                autoPlay
-                className="w-full h-full object-contain max-h-[70vh]"
-              />
+              {activeVideo.storage_url ? (
+                <video 
+                  src={optimizeCloudinaryUrl(activeVideo.storage_url)} 
+                  controls 
+                  autoPlay
+                  className="w-full h-full object-contain max-h-[70vh]"
+                />
+              ) : (
+                <div className="flex flex-col items-center justify-center text-gray-300 p-8 text-center space-y-2">
+                  <FileVideo className="w-12 h-12 text-gray-500" />
+                  <p className="text-sm font-bold text-white">File Video Lama Tidak Tersedia</p>
+                  <p className="text-xs text-gray-400 max-w-md">
+                    Video ini berasal dari unggahan lama sebelum migrasi penyimpanan cloud sehingga berkasnya tidak tersedia.
+                  </p>
+                </div>
+              )}
             </div>
 
             {/* Video Uploader Info */}

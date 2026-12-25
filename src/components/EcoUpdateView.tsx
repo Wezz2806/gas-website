@@ -12,8 +12,12 @@ import {
   Clock,
   BookOpen
 } from 'lucide-react';
+import { supabase, invokeEdgeFunction } from '../lib/supabase';
+import { getCached, setCached } from '../services/cache';
+import { getImageUrl } from '../utils/imageUrl';
 
-const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api';
+const NEWS_CACHE_KEY = 'ecoupdate:news';
+const NEWS_CACHE_TTL_MS = 300_000;
 
 interface NewsCoverImageProps {
   articleUrl: string;
@@ -42,13 +46,10 @@ function NewsCoverImage({ articleUrl, fallbackUrl, alt, className }: NewsCoverIm
       return;
     }
 
-    const scraperUrl = `${API_BASE}/get-news-cover.php?url=${encodeURIComponent(articleUrl)}`;
-    
-    fetch(scraperUrl)
-      .then(res => {
-        if (!res.ok) throw new Error('API error');
-        return res.json();
-      })
+    invokeEdgeFunction<{ image?: string }>('fetch-link-metadata', {
+      url: articleUrl,
+      mode: 'cover'
+    })
       .then(data => {
         if (data && data.image) {
           setImgSrc(data.image);
@@ -63,7 +64,7 @@ function NewsCoverImage({ articleUrl, fallbackUrl, alt, className }: NewsCoverIm
   return (
     <img 
       alt={alt} 
-      src={imgSrc || 'https://images.unsplash.com/photo-1542601906990-b4d3fb778b09?auto=format&fit=crop&w=800&q=80'} 
+      src={getImageUrl(imgSrc) || 'https://images.unsplash.com/photo-1542601906990-b4d3fb778b09?auto=format&fit=crop&w=800&q=80'} 
       referrerPolicy="no-referrer"
       loading="lazy"
       decoding="async"
@@ -90,36 +91,46 @@ export default function EcoUpdateView({ searchQuery = '' }: EcoUpdateProps) {
   const [readingArticle, setReadingArticle] = useState<NewsArticle | null>(null);
 
   useEffect(() => {
-    fetch(`${API_BASE}/ecoupdate.php`)
-      .then(res => res.json())
-      .then(data => {
-        if (data.success && data.news && data.news.length > 0) {
-          const mappedNews = data.news.map((n: any) => ({
-            id: String(n.id),
-            title: n.title,
-            category: n.category,
-            date: n.date,
-            readTime: n.read_time,
-            description: n.description,
-            content: n.content,
-            coverUrl: n.cover_url,
-            author: n.author,
-            likes: parseInt(n.likes) || 0,
-            commentsCount: parseInt(n.comments_count) || 0,
-            url: n.url || ''
-          }));
-          setNews(mappedNews);
-        } else {
+    const cached = getCached<NewsArticle[]>(NEWS_CACHE_KEY);
+    if (cached) {
+      setNews(cached);
+      setIsLoading(false);
+      return;
+    }
+
+    supabase
+      .from('ecoupdate_news')
+      .select('id, title, category, date, read_time, description, content, cover_url, author, likes, comments_count, url')
+      .order('id', { ascending: false })
+      .then(
+        ({ data, error }) => {
+          if (!error && data && data.length > 0) {
+            const mappedNews = data.map((n: any) => ({
+              id: String(n.id),
+              title: n.title,
+              category: n.category,
+              date: n.date,
+              readTime: n.read_time,
+              description: n.description,
+              content: n.content,
+              coverUrl: n.cover_url,
+              author: n.author,
+              likes: parseInt(n.likes) || 0,
+              commentsCount: parseInt(n.comments_count) || 0,
+              url: n.url || ''
+            }));
+            setCached(NEWS_CACHE_KEY, mappedNews, NEWS_CACHE_TTL_MS);
+            setNews(mappedNews);
+          } else {
+            setNews(initialNews);
+          }
+        },
+        (err) => {
+          console.error('Error fetching news:', err);
           setNews(initialNews);
         }
-      })
-      .catch(err => {
-        console.error('Error fetching news:', err);
-        setNews(initialNews);
-      })
-      .finally(() => {
-        setIsLoading(false);
-      });
+      )
+      .then(() => setIsLoading(false));
   }, []);
 
   const categories = ['Semua', 'Berita Lokal', 'Berita Global'];

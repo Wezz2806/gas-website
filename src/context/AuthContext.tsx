@@ -1,98 +1,137 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+import React, { createContext, useContext, useState, useEffect } from 'react';
 import { User } from '../types';
 import { authService } from '../services/authService';
-import { removeAuthToken } from '../services/apiClient';
+import { supabase, fetchCurrentAppUser } from '../lib/supabase';
 
 interface AuthContextType {
   user: User | null;
   isAuthenticated: boolean;
   isLoading: boolean;
+  isPasswordRecovery: boolean;
   login: (email: string, password: string) => Promise<void>;
-  register: (fullName: string, email: string, password: string, role: 'student' | 'admin') => Promise<void>;
+  register: (fullName: string, email: string, password: string, role?: 'student' | 'admin') => Promise<void>;
   logout: () => Promise<void>;
   updateUserProfile: (formData: FormData) => Promise<void>;
+  completePasswordRecovery: () => void;
+  cancelPasswordRecovery: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
+function hasRecoveryHash(): boolean {
+  if (typeof window === 'undefined') return false;
+  const hash = window.location.hash || '';
+  return hash.includes('type=recovery') && !hash.includes('error=');
+}
+
+function clearAuthUrlParams(): void {
+  if (typeof window === 'undefined') return;
+  if (window.location.hash || window.location.search.includes('code=')) {
+    window.history.replaceState(null, '', window.location.pathname);
+  }
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
-  const [isAuthenticated, setIsAuthenticated] = useState(false);
-  const [isLoading, setIsLoading] = useState(true);
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [isPasswordRecovery, setIsPasswordRecovery] = useState<boolean>(() => hasRecoveryHash());
 
-  // Prevent double-calling in React StrictMode (dev only)
-  const initCalled = useRef(false);
-
-  // Check session once on mount
   useEffect(() => {
-    if (initCalled.current) return;
-    initCalled.current = true;
+    let active = true;
 
-    authService.checkSession()
-      .then(response => {
-        if (response.success && response.user) {
-          setUser(response.user);
-          setIsAuthenticated(true);
-        }
+    authService
+      .checkSession()
+      .then((sessionUser) => {
+        if (active) setUser(sessionUser);
       })
       .catch(() => {
-        // Session not found / expired — keep unauthenticated state
-        removeAuthToken();
+        if (active) setUser(null);
       })
       .finally(() => {
-        setIsLoading(false);
+        if (active) setIsLoading(false);
       });
+
+    const { data: listener } = supabase.auth.onAuthStateChange((event) => {
+      if (!active) return;
+      if (event === 'PASSWORD_RECOVERY') {
+        setIsPasswordRecovery(true);
+      } else if (event === 'SIGNED_OUT') {
+        clearAuthUrlParams();
+        setUser(null);
+        setIsPasswordRecovery(false);
+      } else if (event === 'TOKEN_REFRESHED') {
+        void fetchCurrentAppUser().then((u) => {
+          if (active && u) setUser(u);
+        });
+      }
+    });
+
+    return () => {
+      active = false;
+      listener.subscription.unsubscribe();
+    };
   }, []);
 
-  const login = useCallback(async (email: string, password: string) => {
+  const login = async (email: string, password: string) => {
     const response = await authService.login(email, password);
-    if (response.success && response.user) {
-      setUser(response.user);
-      setIsAuthenticated(true);
-    }
-  }, []);
+    setIsPasswordRecovery(false);
+    setUser(response.user);
+  };
 
-  const register = useCallback(async (
+  const register = async (
     fullName: string,
     email: string,
     password: string,
-    role: 'student' | 'admin'
+    role: 'student' | 'admin' = 'student'
   ) => {
     await authService.register(fullName, email, password, role);
-  }, []);
+  };
 
-  const logout = useCallback(async () => {
+  const logout = async () => {
     try {
       await authService.logout();
-    } catch {
-      // Ignore — clear local state regardless
     } finally {
-      removeAuthToken();
       setUser(null);
-      setIsAuthenticated(false);
+      setIsPasswordRecovery(false);
     }
-  }, []);
+  };
 
-  const updateUserProfile = useCallback(async (formData: FormData) => {
+  const updateUserProfile = async (formData: FormData) => {
     const response = await authService.updateProfile(formData);
-    if (response.success && response.user) {
-      setUser(response.user);
-    }
-  }, []);
+    setUser(response.user);
+  };
 
-  // Memoize context value to prevent unnecessary re-renders in consumers
-  const value: AuthContextType = {
-    user,
-    isAuthenticated,
-    isLoading,
-    login,
-    register,
-    logout,
-    updateUserProfile,
+  const completePasswordRecovery = () => {
+    clearAuthUrlParams();
+    setIsPasswordRecovery(false);
+    setUser(null);
+  };
+
+  const cancelPasswordRecovery = async () => {
+    try {
+      await supabase.auth.signOut();
+    } finally {
+      clearAuthUrlParams();
+      setIsPasswordRecovery(false);
+      setUser(null);
+    }
   };
 
   return (
-    <AuthContext.Provider value={value}>
+    <AuthContext.Provider
+      value={{
+        user,
+        isAuthenticated: !!user,
+        isLoading,
+        isPasswordRecovery,
+        login,
+        register,
+        logout,
+        updateUserProfile,
+        completePasswordRecovery,
+        cancelPasswordRecovery,
+      }}
+    >
       {children}
     </AuthContext.Provider>
   );
